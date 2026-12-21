@@ -236,34 +236,67 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
 
     pres_x = set()
     pres_y = set()
+    # Compute direct callers and callees for fixed-point preservation + inter-procedural RAM propagation
+    sub_callees = collections.defaultdict(set)
+    sub_has_icall = set()
+    sub_mod_x = set()
+    sub_mod_y = set()
+    sub_saved_x = set()
+    sub_saved_y = set()
+    sub_ext_jump = set()
     for sa, ial in sub_insns.items():
         first_t = code[ial[0]][1]
         saved_x = first_t.startswith('PSHS') and 'X' in first_t.split()[1].split(',')
         saved_y = first_t.startswith('PSHS') and 'Y' in first_t.split()[1].split(',')
-        mod_x = mod_y = has_call = False
         for ia in ial:
-            t = code[ia][1]; mn = t.split()[0]
-            if code[ia][2] in ('call', 'ijump') or mn == 'JSR': has_call = True
-            if mn in ('LDX','LEAX','ABX') or (mn in ('TFR','EXG') and 'X' in t) or (',X+' in t or ',-X' in t or ',--X' in t): mod_x = True
-            if mn in ('LDY','LEAY') or (mn in ('TFR','EXG') and 'Y' in t) or (',Y+' in t or ',-Y' in t or ',--Y' in t): mod_y = True
-        if not has_call and not mod_x: pres_x.add(sa)
-        if not has_call and not mod_y: pres_y.add(sa)
-        if saved_x and all(code[ia][1].startswith('PULS') and 'X' in code[ia][1] for ia in ial if code[ia][2] == 'stop'):
-            pres_x.add(sa)
-        if saved_y and all(code[ia][1].startswith('PULS') and 'Y' in code[ia][1] for ia in ial if code[ia][2] == 'stop'):
-            pres_y.add(sa)
+            t = code[ia][1]; mn = t.split()[0]; fl = code[ia][2]; tg = code[ia][3]
+            if fl == 'call' and tg:
+                sub_callees[sa].add(tg[0])
+            elif fl == 'ijump' or mn == 'JSR':
+                sub_has_icall.add(sa)
+            elif fl in ('jump', 'cond'):
+                for dst in tg:
+                    if owner.get(dst) != sa:
+                        sub_ext_jump.add(sa)
+            if mn in ('LDX','LEAX','ABX') or (mn in ('TFR','EXG') and 'X' in t) or (mn == 'PULS' and 'X' in t) or (',X+' in t or ',-X' in t or ',--X' in t):
+                sub_mod_x.add(sa)
+            if mn in ('LDY','LEAY') or (mn in ('TFR','EXG') and 'Y' in t) or (mn == 'PULS' and 'Y' in t) or (',Y+' in t or ',-Y' in t or ',--Y' in t):
+                sub_mod_y.add(sa)
+        stops = [ia for ia in ial if code[ia][2] == 'stop']
+        if saved_x and stops and sa not in sub_ext_jump and all(code[ia][1].startswith('PULS') and 'X' in code[ia][1] for ia in stops):
+            sub_saved_x.add(sa)
+        if saved_y and stops and sa not in sub_ext_jump and all(code[ia][1].startswith('PULS') and 'Y' in code[ia][1] for ia in stops):
+            sub_saved_y.add(sa)
 
-    # Seed entry states using jtabs (which includes syms ptrs like enemy_draw_tab!)
+    # Fixed-point register preservation (greatest fixed point: start optimistic for non-mod/non-icall subs)
+    pres_x = set(sub_saved_x) | {sa for sa in sub_insns if sa not in sub_mod_x and sa not in sub_has_icall and sa not in sub_ext_jump}
+    pres_y = set(sub_saved_y) | {sa for sa in sub_insns if sa not in sub_mod_y and sa not in sub_has_icall and sa not in sub_ext_jump}
+    changed_p = True
+    while changed_p:
+        changed_p = False
+        for sa in list(pres_x):
+            if sa not in sub_saved_x and any(c not in pres_x for c in sub_callees[sa]):
+                pres_x.remove(sa); changed_p = True
+        for sa in list(pres_y):
+            if sa not in sub_saved_y and any(c not in pres_y for c in sub_callees[sa]):
+                pres_y.remove(sa); changed_p = True
+
+    # Seed entry states using jtabs + external roots; propagate inter-procedurally across direct calls!
     in_x = {a: 0 for a in addrs}
     in_y = {a: 0 for a in addrs}
     ram_x_entries = set()
     ram_y_entries = set()
+    jtab_all_entries = set()
+    for tab_a, ents in jtabs.items():
+        for e in ents:
+            if e: jtab_all_entries.add(e)
     if which == 'sub':
         # enemy_type_tab, pickup_tab, enemy_shot_type_tab and all enemy state sub-tables
         for tab_a, ents in jtabs.items():
             if tab_a not in (0x4092, 0x5FB2):
                 for e in ents:
                     if e: ram_x_entries.add(e)
+        ext_roots = {0x4000, 0x4017, 0x4061, 0x4074, 0x407F}
     else:
         # enemy_draw_tab, enemy_dying_draw_tab, pickup_draw_tab, enemy_shot_draw_tab
         for tab_a in (0xB64B, 0xB6A3, 0xB6FB, 0xE5DD):
@@ -275,12 +308,30 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
         for tab_a in (0x993D, 0x9AA3, 0x9AAD, 0xA1C8, 0xA3A2, 0xA8BF):
             for e in jtabs.get(tab_a, ()):
                 if e: ram_x_entries.add(e)
+        ext_roots = {0x8000, 0x80DC, 0x81D1, 0x8205, 0x826C, 0x82E4, 0x831F, 0x88DE, 0x897F, 0xF804, 0xF859}
+
+    # Find which subs have direct callers or jumps from other code
+    direct_reached = set()
+    for a in addrs:
+        n, text, flow, tg, dref = code[a]
+        if flow == 'call':
+            for t in tg:
+                if t in aset: direct_reached.add(t)
+        elif flow in ('jump', 'cond'):
+            for t in tg:
+                if t in aset: direct_reached.add(t)
+        elif flow == 'next' and a + n in aset:
+            direct_reached.add(a + n)
 
     for a in subs:
-        in_x[a] = 1 if a in ram_x_entries else 2
-        in_y[a] = 1 if a in ram_y_entries else 2
+        if a in ext_roots or a not in direct_reached:
+            in_x[a] = 1 if a in ram_x_entries else 2
+            in_y[a] = 1 if a in ram_y_entries else 2
+        elif a in jtab_all_entries:
+            in_x[a] = 1 if a in ram_x_entries else 2
+            in_y[a] = 1 if a in ram_y_entries else 2
+        # Otherwise leave at 0 (BOT): seeded solely by direct call/jump/fallthrough sites!
 
-    # Build direct call edges so callees only called with RAM get RAM? Even simpler: intra-procedural is super fast & sound!
     changed = True
     while changed:
         changed = False
@@ -331,8 +382,14 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
                 if 'X' in rs: nx = 2
                 if 'Y' in rs: ny = 2
             elif flow == 'call':
-                # Direct call: preserve X/Y only if callee is proven to preserve it
+                # Propagate incoming X/Y to direct callee!
                 t = tg[0] if tg else None
+                if t in aset:
+                    if vx > in_x[t]:
+                        in_x[t] = vx; changed = True
+                    if vy > in_y[t]:
+                        in_y[t] = vy; changed = True
+                # Preserve X/Y across call only if callee is proven to preserve it
                 if t not in pres_x: nx = 2
                 if t not in pres_y: ny = 2
             elif mn == 'JSR':
@@ -478,10 +535,14 @@ class Transcoder:
         if reg == 'Y': return self.cur_addr in self.ram_y
         return False
 
+    def _keep_x(self):
+        return ('X' in self.live_in[self.cur_addr]) or ('X' in self.live_out[self.cur_addr]) or ('C' in self.live_out[self.cur_addr])
+
     def _ea_to_a0(self, kind, val, is_write=False, is_word=False):
         """Compute effective address into a0, OR return a direct 68000 EA string.
-        Never touches d0, d1, d3, d4, d5, a3, a4, a5, a6, or X flag.
+        Never touches d0, d1, d3, d4, d5, a3, a4, a5, a6, or live X flag.
         """
+        keep_x = self._keep_x()
         if kind == 'dir':
             return f'${val:02X}(a4)'
         if kind == 'ext':
@@ -511,12 +572,19 @@ class Transcoder:
             else:
                 r = REG16_MAP[reg]
                 if off:
-                    self.emit(f'\tmovea.w\t{r},a0')
-                    if -8 <= off <= 8:
-                        self.emit(f'\t{"addq" if off > 0 else "subq"}.w\t#{abs(off)},a0')
+                    if not keep_x:
+                        self.emit(f'\tmove.w\t{r},d2')
+                        if -8 <= off <= 8:
+                            self.emit(f'\t{"addq" if off > 0 else "subq"}.w\t#{abs(off)},d2')
+                        else:
+                            self.emit(f'\tadd.w\t#{off},d2')
                     else:
-                        self.emit(f'\tadda.w\t#{off},a0')
-                    self.emit('\tmove.w\ta0,d2')
+                        self.emit(f'\tmovea.w\t{r},a0')
+                        if -8 <= off <= 8:
+                            self.emit(f'\t{"addq" if off > 0 else "subq"}.w\t#{abs(off)},a0')
+                        else:
+                            self.emit(f'\tadda.w\t#{off},a0')
+                        self.emit('\tmove.w\ta0,d2')
                 else:
                     self.emit(f'\tmove.w\t{r},d2')
                 if ind:
@@ -538,9 +606,12 @@ class Transcoder:
             r = REG16_MAP[reg]
             is_ram = is_write or (self._reg_is_ram(reg) and not ind)
             self.emit(f'\tmove.w\t{r},d2')
-            self.emit(f'\tmovea.w\t{r},a0')
-            self.emit(f'\taddq.w\t#{step},a0')
-            self.emit(f'\tmove.w\ta0,{r}')
+            if not keep_x:
+                self.emit(f'\taddq.w\t#{step},{r}')
+            else:
+                self.emit(f'\tmovea.w\t{r},a0')
+                self.emit(f'\taddq.w\t#{step},a0')
+                self.emit(f'\tmove.w\ta0,{r}')
             if ind:
                 self._resolve_d2_to_a0(is_write=self._reg_is_ram(reg))
                 self.emit('\tmove.b\t(a0),d2')
@@ -556,10 +627,14 @@ class Transcoder:
                 return '(a3)'
             r = REG16_MAP[reg]
             is_ram = is_write or (self._reg_is_ram(reg) and not ind)
-            self.emit(f'\tmovea.w\t{r},a0')
-            self.emit(f'\tsubq.w\t#{step},a0')
-            self.emit(f'\tmove.w\ta0,{r}')
-            self.emit(f'\tmove.w\ta0,d2')
+            if not keep_x:
+                self.emit(f'\tsubq.w\t#{step},{r}')
+                self.emit(f'\tmove.w\t{r},d2')
+            else:
+                self.emit(f'\tmovea.w\t{r},a0')
+                self.emit(f'\tsubq.w\t#{step},a0')
+                self.emit(f'\tmove.w\ta0,{r}')
+                self.emit('\tmove.w\ta0,d2')
             if ind:
                 self._resolve_d2_to_a0(is_write=self._reg_is_ram(reg))
                 self.emit('\tmove.b\t(a0),d2')
@@ -590,9 +665,12 @@ class Transcoder:
                 return None
             r = REG16_MAP[reg]
             is_ram = is_write or (self._reg_is_ram(reg) and not ind)
-            self.emit('\tmovea.w\td2,a0')
-            self.emit(f'\tadda.w\t{r},a0')
-            self.emit('\tmove.w\ta0,d2')
+            if not keep_x:
+                self.emit(f'\tadd.w\t{r},d2')
+            else:
+                self.emit('\tmovea.w\td2,a0')
+                self.emit(f'\tadda.w\t{r},a0')
+                self.emit('\tmove.w\ta0,d2')
             if ind:
                 self._resolve_d2_to_a0(is_write=self._reg_is_ram(reg))
                 self.emit('\tmove.b\t(a0),d2')
@@ -664,13 +742,19 @@ class Transcoder:
             return
         raise RuntimeError(f'Unsupported LEA EA {kind} {val}')
 
+    def _is_even_static_ea(self, kind, val, ea):
+        """True if ea is a guaranteed even-aligned 68000 address (dir/ext with even virtual addr)."""
+        return ea is not None and kind in ('dir', 'ext') and (val & 1) == 0
+
     def _read16_to(self, kind, val, dst_reg):
         """Read 16-bit big-endian value from EA into dst_reg.w (alignment-safe, preserves X)."""
         if kind == 'imm':
             self.emit(f'\tmove.w\t#${val:04X},{dst_reg}')
             return
         ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
-        if ea is not None:
+        if self._is_even_static_ea(kind, val, ea):
+            self.emit(f'\tmove.w\t{ea},{dst_reg}')
+        elif ea is not None:
             ea_hi, ea_lo = self._offset_ea_pair(ea)
             self.emit(f'\tmove.b\t{ea_hi},{dst_reg}')
             self.emit(f'\trol.w\t#8,{dst_reg}')
@@ -704,6 +788,9 @@ class Transcoder:
     def _write16_from(self, kind, val, src_reg):
         """Write 16-bit value in src_reg.w to EA (alignment-safe, uses d6 scratch)."""
         ea = self._ea_to_a0(kind, val, is_write=True, is_word=True)
+        if self._is_even_static_ea(kind, val, ea):
+            self.emit(f'\tmove.w\t{src_reg},{ea}')
+            return
         self.emit(f'\tmove.w\t{src_reg},d6')
         self.emit('\tror.w\t#8,d6')
         if ea is not None:
@@ -812,6 +899,10 @@ class Transcoder:
             if a == 0x89AC:
                 self.emit('\tjsr\t_oscar_sub_phase1')
                 self.emit('\tjsr\t_oscar_sub_phase2')
+            # Skip full sprites_build on Tick 1 of a 25fps pair (keep only dying score/sound & enemy_0E side effects!)
+            if a == 0xAC70:
+                self.emit('\ttst.b\t_oscar_skip_sprdma')
+                self.emit('\tbne\tm_sprites_tick1')
             # Skip idle_count spin wait in vblank_wait ($EE1A-$EE26 and $EEF0-$EEF5)
             # Note: $3C02 toggle already exits them in 1-2 loops! Leaving intact is even simpler,
             # and for lockstep verification we can sync idle_count cleanly via hook at EE28.
@@ -905,13 +996,14 @@ class Transcoder:
                 self.emit(f'\t{op68}\t(a0)')
                 return
 
-        # ---- 8-bit Loads & Stores (preserve C/X on 6809; 68000 move.b preserves X, clears C!) ----
+        # ---- 8-bit Loads & Stores (preserve C/X on 6809; 68000 move.b/moveq preserves X, clears C!) ----
         if mn in ('LDA', 'LDB'):
             reg = 'd0' if mn == 'LDA' else 'd1'
             save_c = need_c
             if save_c: self.emit('\tmove.w\tsr,d7')
             if kind == 'imm':
-                self.emit(f'\tmove.b\t#${val:02X},{reg}')
+                sval = val - 256 if val >= 128 else val
+                self.emit(f'\tmoveq\t#{sval},{reg}')
             elif kind == 'ext' and 0x3C00 <= val < 0x4000:
                 self._emit_hw_read8(val, reg)
             else:
@@ -939,22 +1031,84 @@ class Transcoder:
         if mn == 'LDD':
             save_c = need_c
             if save_c: self.emit('\tmove.w\tsr,d7')
+            nz_only = live_after & {'N', 'Z', 'V'}
             if kind == 'imm':
-                self.emit(f'\tmove.b\t#${(val >> 8) & 0xFF:02X},d0')
-                self.emit(f'\tmove.b\t#${val & 0xFF:02X},d1')
-                if need_nzv:
-                    self.emit(f'\tmove.w\t#${val:04X},d2')
-                    self.emit('\ttst.w\td2')
+                hi = (val >> 8) & 0xFF
+                lo = val & 0xFF
+                shi = hi - 256 if hi >= 128 else hi
+                slo = lo - 256 if lo >= 128 else lo
+                self.emit(f'\tmoveq\t#{shi},d0')
+                self.emit(f'\tmoveq\t#{slo},d1')
+                if nz_only:
+                    if nz_only == {'N'}:
+                        self.emit('\ttst.b\td0')
+                    elif nz_only == {'Z'}:
+                        self.emit('\tmove.b\td0,d2')
+                        self.emit('\tor.b\td1,d2')
+                    else:
+                        self.emit(f'\tmove.w\t#${val:04X},d2')
+                        self.emit('\ttst.w\td2')
             else:
                 ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
                 if ea is not None:
                     ea_hi, ea_lo = self._offset_ea_pair(ea)
-                    self.emit(f'\tmove.b\t{ea_hi},d0')
-                    self.emit(f'\tmove.b\t{ea_lo},d1')
+                    if nz_only == {'N'}:
+                        # Load low byte first, then high byte sets exact N flag for free!
+                        self.emit(f'\tmove.b\t{ea_lo},d1')
+                        self.emit(f'\tmove.b\t{ea_hi},d0')
+                    else:
+                        self.emit(f'\tmove.b\t{ea_hi},d0')
+                        self.emit(f'\tmove.b\t{ea_lo},d1')
                 else:
-                    self.emit('\tmove.b\t(a0),d0')
-                    self.emit('\tmove.b\t1(a0),d1')
-                if need_nzv:
+                    if nz_only == {'N'}:
+                        self.emit('\tmove.b\t1(a0),d1')
+                        self.emit('\tmove.b\t(a0),d0')
+                    else:
+                        self.emit('\tmove.b\t(a0),d0')
+                        self.emit('\tmove.b\t1(a0),d1')
+                if nz_only and nz_only != {'N'}:
+                    if nz_only == {'Z'}:
+                        self.emit('\tmove.b\td0,d2')
+                        self.emit('\tor.b\td1,d2')
+                    else:
+                        self.emit('\tmove.b\td0,d2')
+                        self.emit('\trol.w\t#8,d2')
+                        self.emit('\tmove.b\td1,d2')
+                        self.emit('\ttst.w\td2')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn == 'STD':
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            nz_only = live_after & {'N', 'Z', 'V'}
+            if kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_write16_d(val)
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=True, is_word=True)
+                if ea is not None:
+                    ea_hi, ea_lo = self._offset_ea_pair(ea)
+                    if nz_only == {'N'}:
+                        self.emit(f'\tmove.b\td1,{ea_lo}')
+                        self.emit(f'\tmove.b\td0,{ea_hi}')
+                    else:
+                        self.emit(f'\tmove.b\td0,{ea_hi}')
+                        self.emit(f'\tmove.b\td1,{ea_lo}')
+                else:
+                    if nz_only == {'N'}:
+                        self.emit('\tmove.b\td1,1(a0)')
+                        self.emit('\tmove.b\td0,(a0)')
+                    else:
+                        self.emit('\tmove.b\td0,(a0)')
+                        self.emit('\tmove.b\td1,1(a0)')
+            if nz_only and not (nz_only == {'N'} and not (kind == 'ext' and 0x3C00 <= val < 0x4000)):
+                if nz_only == {'N'}:
+                    self.emit('\ttst.b\td0')
+                elif nz_only == {'Z'}:
+                    self.emit('\tmove.b\td0,d2')
+                    self.emit('\tor.b\td1,d2')
+                else:
                     self.emit('\tmove.b\td0,d2')
                     self.emit('\trol.w\t#8,d2')
                     self.emit('\tmove.b\td1,d2')
@@ -963,35 +1117,16 @@ class Transcoder:
                 self._restore_c(need_nzv)
             return
 
-        if mn == 'STD':
-            save_c = need_c
-            if save_c: self.emit('\tmove.w\tsr,d7')
-            if kind == 'ext' and 0x3C00 <= val < 0x4000:
-                self._emit_hw_write16_d(val)
-            else:
-                ea = self._ea_to_a0(kind, val, is_write=True, is_word=True)
-                if ea is not None:
-                    ea_hi, ea_lo = self._offset_ea_pair(ea)
-                    self.emit(f'\tmove.b\td0,{ea_hi}')
-                    self.emit(f'\tmove.b\td1,{ea_lo}')
-                else:
-                    self.emit('\tmove.b\td0,(a0)')
-                    self.emit('\tmove.b\td1,1(a0)')
-            if need_nzv:
-                self.emit('\tmove.b\td0,d2')
-                self.emit('\trol.w\t#8,d2')
-                self.emit('\tmove.b\td1,d2')
-                self.emit('\ttst.w\td2')
-            if save_c:
-                self._restore_c(need_nzv)
-            return
-
         if mn in ('LDX', 'LDY', 'LDU'):
             reg = REG16_MAP[mn[2]]
             save_c = need_c
             if save_c: self.emit('\tmove.w\tsr,d7')
-            self._read16_to(kind, val, reg)
-            if need_nzv: self.emit(f'\ttst.w\t{reg}')
+            if kind == 'imm' and (val <= 127 or val >= 0xFF80):
+                sval = val - 0x10000 if val >= 0x8000 else val
+                self.emit(f'\tmoveq\t#{sval},{reg}')
+            else:
+                self._read16_to(kind, val, reg)
+                if need_nzv: self.emit(f'\ttst.w\t{reg}')
             if save_c:
                 self._restore_c(need_nzv)
             return
@@ -1023,6 +1158,18 @@ class Transcoder:
         if mn in ('LEAX', 'LEAY', 'LEAU'):
             reg = REG16_MAP[mn[3]]
             save_c = need_c or (mn == 'LEAU' and need_nzv) or (mn in ('LEAX', 'LEAY') and bool(live_after & {'N', 'V'}))
+            # Fast 1-instruction in-place addq/subq/add when LEAX/Y/U off,X/Y/U and flags allow!
+            if (not save_c and not need_x and kind == 'idx_off' and not val[2] and
+                    val[0] == mn[3]):
+                off = val[1]
+                if off == 0:
+                    if mn in ('LEAX', 'LEAY') and 'Z' in live_after:
+                        self.emit(f'\ttst.w\t{reg}')
+                elif -8 <= off <= 8:
+                    self.emit(f'\t{"addq" if off > 0 else "subq"}.w\t#{abs(off)},{reg}')
+                else:
+                    self.emit(f'\tadd.w\t#{off},{reg}')
+                return
             if save_c: self._save_cx()
             self._ea_for_lea(kind, val)
             self.emit(f'\tmove.w\td2,{reg}')
@@ -1083,8 +1230,9 @@ class Transcoder:
                 # 68000 eor.b only supports Dn,<ea> or #imm,<ea>, NOT <ea>,Dn!
                 self.emit(f'\tmove.b\t{src},d2')
                 src = 'd2'
-            if src.startswith('#') and op68 in ('and.b', 'or.b', 'eor.b', 'add.b', 'sub.b', 'cmp.b'):
-                self.emit(f'\t{op68}\t{src},{reg}')
+            if kind == 'imm' and op68 in ('add.b', 'sub.b') and 1 <= val <= 8:
+                qop = 'addq.b' if op68 == 'add.b' else 'subq.b'
+                self.emit(f'\t{qop}\t#{val},{reg}')
             else:
                 self.emit(f'\t{op68}\t{src},{reg}')
             if pres_c:
@@ -1137,44 +1285,103 @@ class Transcoder:
 
         # ---- 16-bit ALU ----
         if mn in ('ADDD', 'SUBD'):
-            op68 = 'add.w' if mn == 'ADDD' else 'sub.w'
-            self._read16_to(kind, val, 'd6')
-            self.emit('\tmove.b\td0,d2')
-            self.emit('\trol.w\t#8,d2')
-            self.emit('\tmove.b\td1,d2')
-            self.emit(f'\t{op68}\td6,d2')
-            if need_nzv or need_c:
-                self.emit('\tmove.w\tsr,d7')
-                self.emit('\tmove.b\td2,d1')
-                self.emit('\tror.w\t#8,d2')
-                self.emit('\tmove.b\td2,d0')
-                self.emit('\tmove.w\td7,ccr')
+            # Branchless 68000 byte+extend arithmetic directly on d1 (low) and d0 (high)!
+            # Sets ALL 5 flags (N, Z, V, C, X) identically to 16-bit 6809 ADDD/SUBD with ZERO rol/ror #8!
+            op_lo = 'add.b' if mn == 'ADDD' else 'sub.b'
+            op_hi = 'addx.b' if mn == 'ADDD' else 'subx.b'
+            if kind == 'imm':
+                hi = (val >> 8) & 0xFF
+                lo = val & 0xFF
+                shi = hi - 256 if hi >= 128 else hi
+                self.emit(f'\tmoveq\t#{shi},d6')
+                if 1 <= lo <= 8:
+                    qop = 'addq.b' if mn == 'ADDD' else 'subq.b'
+                    self.emit(f'\t{qop}\t#{lo},d1')
+                else:
+                    self.emit(f'\t{op_lo}\t#${lo:02X},d1')
+                self.emit(f'\t{op_hi}\td6,d0')
             else:
-                # ror.w + move.b preserve X!
-                self.emit('\tmove.b\td2,d1')
-                self.emit('\tror.w\t#8,d2')
-                self.emit('\tmove.b\td2,d0')
+                ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
+                if ea is not None:
+                    ea_hi, ea_lo = self._offset_ea_pair(ea)
+                    self.emit(f'\tmove.b\t{ea_hi},d6')
+                    self.emit(f'\t{op_lo}\t{ea_lo},d1')
+                else:
+                    self.emit('\tmove.b\t(a0),d6')
+                    self.emit(f'\t{op_lo}\t1(a0),d1')
+                self.emit(f'\t{op_hi}\td6,d0')
             return
 
         if mn == 'CMPD':
-            self._read16_to(kind, val, 'd6')
-            self.emit('\tmove.b\td0,d2')
-            self.emit('\trol.w\t#8,d2')
-            self.emit('\tmove.b\td1,d2')
-            self.emit('\tcmp.w\td6,d2')
+            if not need_x:
+                # Fast branchless 16-bit compare on (d0, d1) via sub.b + subx.b (sets exact N,Z,V,C!)
+                if kind == 'imm':
+                    hi = (val >> 8) & 0xFF
+                    lo = val & 0xFF
+                    shi = hi - 256 if hi >= 128 else hi
+                    self.emit(f'\tmoveq\t#{shi},d6')
+                    self.emit('\tmove.b\td0,d7')
+                    self.emit('\tmove.b\td1,d2')
+                    if 1 <= lo <= 8:
+                        self.emit(f'\tsubq.b\t#{lo},d2')
+                    else:
+                        self.emit(f'\tsub.b\t#${lo:02X},d2')
+                else:
+                    ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
+                    if ea is not None:
+                        ea_hi, ea_lo = self._offset_ea_pair(ea)
+                        self.emit(f'\tmove.b\t{ea_hi},d6')
+                        self.emit('\tmove.b\td0,d7')
+                        self.emit('\tmove.b\td1,d2')
+                        self.emit(f'\tsub.b\t{ea_lo},d2')
+                    else:
+                        self.emit('\tmove.b\t(a0),d6')
+                        self.emit('\tmove.b\td0,d7')
+                        self.emit('\tmove.b\td1,d2')
+                        self.emit('\tsub.b\t1(a0),d2')
+                self.emit('\tsubx.b\td6,d7')
+            else:
+                if kind != 'imm':
+                    self._read16_to(kind, val, 'd6')
+                self.emit('\tmove.b\td0,d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\td1,d2')
+                if kind == 'imm':
+                    self.emit(f'\tcmp.w\t#${val:04X},d2')
+                else:
+                    self.emit('\tcmp.w\td6,d2')
             return
 
         if mn in ('CMPX', 'CMPY', 'CMPU'):
             reg = REG16_MAP[mn[3]]
-            self._read16_to(kind, val, 'd6')
-            self.emit(f'\tcmp.w\td6,{reg}')
+            if kind == 'imm':
+                self.emit(f'\tcmp.w\t#${val:04X},{reg}')
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
+                if self._is_even_static_ea(kind, val, ea):
+                    self.emit(f'\tcmp.w\t{ea},{reg}')
+                else:
+                    if ea is not None:
+                        ea_hi, ea_lo = self._offset_ea_pair(ea)
+                        self.emit(f'\tmove.b\t{ea_hi},d6')
+                        self.emit('\trol.w\t#8,d6')
+                        self.emit(f'\tmove.b\t{ea_lo},d6')
+                    else:
+                        self.emit('\tmove.b\t(a0),d6')
+                        self.emit('\trol.w\t#8,d6')
+                        self.emit('\tmove.b\t1(a0),d6')
+                    self.emit(f'\tcmp.w\td6,{reg}')
             return
 
         if mn == 'CMPS':
-            self._read16_to(kind, val, 'd6')
+            if kind != 'imm':
+                self._read16_to(kind, val, 'd6')
             self.emit('\tmove.l\ta3,d2')
             self.emit('\tsub.l\ta4,d2')
-            self.emit('\tcmp.w\td6,d2')
+            if kind == 'imm':
+                self.emit(f'\tcmp.w\t#${val:04X},d2')
+            else:
+                self.emit('\tcmp.w\td6,d2')
             return
 
         # ---- Unary / RMW 8-bit ops ----
@@ -1272,9 +1479,12 @@ class Transcoder:
             if save_f: self.emit('\tmove.w\tsr,d7')
             self.emit('\tmoveq\t#0,d2')
             self.emit('\tmove.b\td1,d2')
-            self.emit('\tmovea.w\td3,a0')
-            self.emit('\tadda.w\td2,a0')
-            self.emit('\tmove.w\ta0,d3')
+            if not save_f and not need_x:
+                self.emit('\tadd.w\td2,d3')
+            else:
+                self.emit('\tmovea.w\td3,a0')
+                self.emit('\tadda.w\td2,a0')
+                self.emit('\tmove.w\ta0,d3')
             if save_f: self.emit('\tmove.w\td7,ccr')
             return
         if mn == 'MUL':
@@ -1423,6 +1633,7 @@ class Transcoder:
         for ext in ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
                     '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
                     '_oscar_last_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
+                    '_oscar_skip_sprdma',
                     '_oscar_set_bank', '_oscar_sub_phase1', '_oscar_sub_phase2',
                     '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
                     f'_oscar_rd_a0_{self.pfx}'):
@@ -1451,6 +1662,52 @@ class Transcoder:
             self.transcode_insn(a)
             if self.which == 'sub' and a == 0x4072:
                 self.emit('\trts\t; end of sub phase1')
+
+        # Tick 1 fast-path for sprites_build: preserve the only 2 gameplay side effects
+        # (dying enemy frame 1 score_add + Stage 2+ enemy_0E_draw tile trigger), skip sprite writes!
+        if self.which == 'main':
+            self.emit('\n; Tick 1 sprites_build fast-path (skips sprite_ram generation, keeps score/enemy_0E side effects)')
+            self.emit('m_sprites_tick1:')
+            self.emit('\tmove.w\t#$02D6,d4')
+            self.emit('.st1_lp:')
+            self.emit('\tmove.b\t(a4,d4.w),d0')
+            self.emit('\tbpl.s\t.st1_nx')
+            self.emit('\tbtst\t#2,d0')
+            self.emit('\tbne.s\t.st1_nx')
+            self.emit('\tbtst\t#6,d0')
+            self.emit('\tbne.s\t.st1_die')
+            self.emit('\tcmpi.b\t#$0E,1(a4,d4.w)')
+            self.emit('\tbne.s\t.st1_nx')
+            self.emit('\ttst.b\t25(a4,d4.w)')
+            self.emit('\tbpl.s\t.st1_nx')
+            self.emit('\tmove.b\t#1,25(a4,d4.w)')
+            self.emit('\tmove.b\t#$A7,$2A04(a4)')
+            self.emit('\tmove.b\t#$D8,$2A05(a4)')
+            self.emit('\tmove.b\t#$A7,$2A06(a4)')
+            self.emit('\tmove.b\t#$D8,$2A07(a4)')
+            self.emit('\tmove.b\t#$A7,$2A24(a4)')
+            self.emit('\tmove.b\t#$D8,$2A25(a4)')
+            self.emit('\tmove.b\t#$A7,$2A26(a4)')
+            self.emit('\tmove.b\t#$D8,$2A27(a4)')
+            self.emit('\tmove.b\t#$FF,$08E0(a4)')
+            self.emit('\tmove.b\t#$FF,$08E2(a4)')
+            self.emit('\tbra.s\t.st1_nx')
+            self.emit('.st1_die:')
+            self.emit('\tcmpi.b\t#1,22(a4,d4.w)')
+            self.emit('\tbne.s\t.st1_nx')
+            self.emit('\tmoveq\t#0,d2')
+            self.emit('\tmove.b\t1(a4,d4.w),d2')
+            self.emit('\tadd.w\t#$B61F,d2')
+            self.emit('\tjsr\t_oscar_rd_a0_m')
+            self.emit('\tmove.b\t(a0),d1')
+            self.emit('\tmove.w\td4,-(sp)')
+            self.emit('\tjsr\tm_F30A')
+            self.emit('\tmove.w\t(sp)+,d4')
+            self.emit('.st1_nx:')
+            self.emit('\tadd.w\t#30,d4')
+            self.emit('\tcmp.w\t#$04D4,d4')
+            self.emit('\tbne.s\t.st1_lp')
+            self.emit('\trts')
 
         # Emit 68000 jump tables
         self.emit('\n\tcnop\t0,4')

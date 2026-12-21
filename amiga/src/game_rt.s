@@ -127,12 +127,14 @@ _oscar_daa:
 
 ; ------------------------------------------------------------------
 ; SPRITE_DMA ($3C80): copy $3000-$37FF (2KB) -> _oscar_sprbuf.
-; Skipped if _oscar_skip_sprdma != 0 (tick 1 of a 25fps pair).
+; Skipped if _oscar_skip_sprdma != 0 (tick 1) or _oscar_live_nocopy != 0 (live play reads $3000 directly).
 ; Preserves all 6809 registers and CCR.
 ; ------------------------------------------------------------------
 _oscar_sprite_dma:
         move.w  sr,-(sp)
         tst.b   _oscar_skip_sprdma
+        bne.s   .sd_done
+        tst.b   _oscar_live_nocopy
         bne.s   .sd_done
         movem.l d2/a0-a1,-(sp)
         lea     $3000(a4),a0
@@ -348,6 +350,7 @@ _oscar_sprbuf:
         xdef    _oscar_idle_override
         xdef    _oscar_idle_sub_override
         xdef    _oscar_skip_sprdma
+        xdef    _oscar_live_nocopy
         xdef    _oscar_stage_bank
         xdef    _oscar_bank_all
 
@@ -361,6 +364,8 @@ _oscar_last_sound:        dc.b    $00
 _oscar_bank:              dc.b    $00
 _oscar_h:                 dc.b    $00
 _oscar_skip_sprdma:       dc.b    $00
+_oscar_live_nocopy:       dc.b    $00
+        cnop    0,2
 _oscar_ctrl:              dc.b    0,0,0,0
 _oscar_scroll_x:          dc.w    0
 _oscar_scroll_y:          dc.w    0

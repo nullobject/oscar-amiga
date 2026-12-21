@@ -98,7 +98,7 @@ run-adf: adf
 
 # ---- Live playable Stage 1 build (transcoded 6809->68000 logic + live sprites + controls) ----
 PLAY_EXE = build/oscar-play
-PLAY_OBJ = build/play_main.o build/live_stage.o build/sprites.o build/scene.o build/blit.o build/copper.o build/hud.o \
+PLAY_OBJ = build/play_main.o build/live_stage.o build/sprites_asm.o build/scene.o build/blit.o build/copper.o build/hud.o \
            build/bobs.o build/hudcell.o build/assets.o \
            build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o
 
@@ -120,8 +120,8 @@ build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
-build/sprites.o: src/sprites.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O3 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+build/sprites_asm.o: src/sprites_asm.s
+	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
 
 $(PLAY_EXE): $(PLAY_OBJ)
 	vc $(CONFIG) -lamiga -lauto -o $@ $^

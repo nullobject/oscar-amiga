@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 from hudconv import HudRecorder
 import numpy as np
 
-def collect_sprbuf(m, cells_set, codes_by_col):
+def collect_sprbuf(m, cells_set, tall_set, codes_by_col):
     spr = np.frombuffer(m.sprbuf, '>u2')
     offs = 0
     while offs < 0x400:
@@ -43,14 +43,21 @@ def collect_sprbuf(m, cells_set, codes_by_col):
         for x in range(w):
             if offs < 0x400:
                 code = int(spr[offs + 1]) & 0x1FFF
-                code &= ~(h - 1)
-                incy = -1 if fy else 1
-                if not fy: code += h - 1
-                for y in range(h):
-                    cd = (code - y * incy) % 2048
-                    if m.sprites[cd].any():
-                        cells_set.add((cd, col, fx, fy))
-                        codes_by_col.add((cd, col))
+                if h == 2:
+                    cd0 = (code & ~1) % 2048
+                    cd1 = (cd0 + 1) % 2048
+                    if m.sprites[cd0].any() or m.sprites[cd1].any():
+                        tall_set.add((cd0, col, fx, fy))
+                        codes_by_col.add((cd0, col))
+                else:
+                    code &= ~(h - 1)
+                    incy = -1 if fy else 1
+                    if not fy: code += h - 1
+                    for y in range(h):
+                        cd = (code - y * incy) % 2048
+                        if m.sprites[cd].any():
+                            cells_set.add((cd, col, fx, fy))
+                            codes_by_col.add((cd, col))
             offs += 4
 
 def main():
@@ -90,7 +97,8 @@ def main():
         open(os.path.join(shared, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % hud.nchars)
     blob = open(statef, 'rb').read()
 
-    cells = set()         # (code, col, fx, fy)
+    cells = set()         # (code, col, fx, fy) for h != 2 (16x16)
+    tall_cells = set()    # (even_code, col, fx, fy) for h == 2 (16x32)
     codes_by_col = set()  # (code, col)
 
     # 1. Full autopilot playthrough of the stage (multiple patterns + weapons + helpers + shield)
@@ -115,7 +123,7 @@ def main():
                 bits = 0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0)
             m.in0 = 0xFF ^ bits
             m.run_frame()
-            collect_sprbuf(m, cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, codes_by_col)
 
     # 2. Spawn every enemy type that appears on this stage + boss + pickups + death anims!
     spaces = A.load_syms(os.path.join(HERE, '..', '..', 'disasm', 'oscar.sym'))
@@ -150,7 +158,7 @@ def main():
         for i in range(90):
             m.in0 = 0xFF ^ (0x10 if i % 8 < 4 else 0)
             m.run_frame()
-            collect_sprbuf(m, cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, codes_by_col)
         # Dying anim of enemy type
         m.restore(blob); m.dsw1 = 0xBF
         for j in range(30): m.ram[b + j] = 0
@@ -160,7 +168,7 @@ def main():
         for i in range(40):
             m.in0 = 0xFF
             m.run_frame()
-            collect_sprbuf(m, cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, codes_by_col)
 
     # 3. All 8 pickups (flags = 0x84, byte 2 = 1..8)
     for pk in range(1, 9):
@@ -175,7 +183,7 @@ def main():
         for i in range(16):
             m.in0 = 0xFF
             m.run_frame()
-            collect_sprbuf(m, cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, codes_by_col)
 
     # 4. Player death animation
     m.restore(blob); m.dsw1 = 0xBF
@@ -183,7 +191,7 @@ def main():
     for i in range(90):
         m.in0 = 0xFF
         m.run_frame()
-        collect_sprbuf(m, cells, codes_by_col)
+        collect_sprbuf(m, cells, tall_cells, codes_by_col)
 
     # 4b. Stage 1 end boss arena (scroll_x >= $0700 spawns enemy_20 with flags=0x81)
     if stage == 0:
@@ -197,34 +205,38 @@ def main():
             m.ram[0x42] = 3
             m.in0 = 0xFF ^ (0x10 if i % 4 < 2 else 0) ^ (0x20 if i % 35 < 10 else 0)
             m.run_frame()
-            collect_sprbuf(m, cells, codes_by_col)
-        # Ensure all 46 static enemy_20 sprite codes ($280..$2AD) in normal colour 5 are present
-        for cd in range(0x280, 0x2AE):
-            if m.sprites[cd].any():
-                cells.add((cd, 5, 0, 0))
+            collect_sprbuf(m, cells, tall_cells, codes_by_col)
+        # Ensure all 46 static enemy_20 sprite codes ($280..$2AD) in normal colour 5 are present (16x32 tall pairs + 16x16 fallback)
+        for cd in range(0x280, 0x2AE, 2):
+            if m.sprites[cd].any() or m.sprites[cd + 1].any():
+                tall_cells.add((cd, 5, 0, 0))
                 codes_by_col.add((cd, 5))
 
     # 5. Mirror flipx ONLY for directional player/enemy sprites (not explosions, sparks, pickups, or large bosses)
-    #    Note: pat 3 already walks/fires both left and right, so player & shots already have both orientations!
     #    Only mirror codes < 0x100 (regular enemies/player) that were seen with fy==0.
     mirrored = set(cells)
     for cd, col, fx, fy in cells:
         if cd < 0x100 and fy == 0:
             mirrored.add((cd, col, 1 - fx, fy))
     cells = mirrored
+    mirrored_tall = set(tall_cells)
+    for cd, col, fx, fy in tall_cells:
+        if cd < 0x100 and fy == 0:
+            mirrored_tall.add((cd, col, 1 - fx, fy))
+    tall_cells = mirrored_tall
 
-    # 6. Convert each (code, col, fx, fy) to trimmed 16px-wide Amiga bob, deduplicating by image
+    # 6. Convert each 16x16 cell and 16x32 tall pair to trimmed 16px-wide Amiga bobs, deduplicating by image
     bobs = []       # list of (piece_array)
     bob_index = {}  # (shape, bytes) -> bob_id
     by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
+    by_tall = {}    # even_code -> list of (col, fx, fy, tx, ty, bob_id)
 
-    for cd, col, fx, fy in sorted(cells):
-        t = m.sprites[cd]
+    def add_bob_img(t, col, fx, fy):
         if fx: t = t[:, ::-1]
         if fy: t = t[::-1, :]
         lut = np.array([0] + [nearest(int(pal_raw[col * 16 + p])) for p in range(1, 16)], np.uint8)
         img = lut[t]
-        if not img.any(): continue
+        if not img.any(): return None
         ys = np.nonzero(img.any(axis=1))[0]
         xs = np.nonzero(img.any(axis=0))[0]
         tx, ty = int(xs[0]), int(ys[0])
@@ -236,8 +248,20 @@ def main():
         if k not in bob_index:
             bob_index[k] = len(bobs)
             bobs.append(piece.copy())
-        bid = bob_index[k]
-        by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+        return (tx, ty, bob_index[k])
+
+    for cd, col, fx, fy in sorted(cells):
+        res = add_bob_img(m.sprites[cd], col, fx, fy)
+        if res is not None:
+            tx, ty, bid = res
+            by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+
+    for cd, col, fx, fy in sorted(tall_cells):
+        t32 = np.vstack([m.sprites[cd], m.sprites[(cd + 1) % 2048]])
+        res = add_bob_img(t32, col, fx, fy)
+        if res is not None:
+            tx, ty, bid = res
+            by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
     # Encode bobs.bank and bobs.tab
     bank = bytearray(); tab = bytearray()
@@ -255,8 +279,9 @@ def main():
                         v = (v << 1) | bit
                     bank += struct.pack('>H', v)
 
-    # Encode spr.lut: uint16 code_ofs[2048] + entries[] (4 bytes each)
+    # Encode spr.lut v2: uint16 code_ofs[2048] + uint16 tall_ofs[1024] + entries[] (4 bytes each)
     code_ofs = [0xFFFF] * 2048
+    tall_ofs = [0xFFFF] * 1024
     entries = bytearray()
     n_ents = 0
     for cd in sorted(by_code):
@@ -269,7 +294,19 @@ def main():
             tx_ty = ((tx & 15) << 4) | (ty & 15)
             entries += struct.pack('>BBH', key, tx_ty, bid)
             n_ents += 1
-    lut_bin = struct.pack('>2048H', *code_ofs) + bytes(entries)
+    for cd in sorted(by_tall):
+        tall_ofs[cd >> 1] = n_ents
+        lst = by_tall[cd]
+        for idx_i, (col, fx, fy, tx, ty, bid) in enumerate(lst):
+            key = ((col & 15) << 2) | ((fy & 1) << 1) | (fx & 1)
+            if ty >= 16:
+                key |= 0x40
+            if idx_i == len(lst) - 1:
+                key |= 0x80
+            tx_ty = ((tx & 15) << 4) | (ty & 15)
+            entries += struct.pack('>BBH', key, tx_ty, bid)
+            n_ents += 1
+    lut_bin = struct.pack('>2048H', *code_ofs) + struct.pack('>1024H', *tall_ofs) + bytes(entries)
 
     open(os.path.join(outdir, 'bobs.bank'), 'wb').write(bank)
     open(os.path.join(outdir, 'bobs.tab'), 'wb').write(tab)
@@ -278,10 +315,10 @@ def main():
     bank_idx = stage // 2
     bank_data = m.bankrom[bank_idx * 0x4000:(bank_idx + 1) * 0x4000]
     open(os.path.join(outdir, 'bank.bin'), 'wb').write(bank_data)
-    json.dump(dict(stage=stage, codes=len(by_code), entries=n_ents, bobs=len(bobs),
+    json.dump(dict(stage=stage, codes=len(by_code), tall_codes=len(by_tall), entries=n_ents, bobs=len(bobs),
                    bank_bytes=len(bank), lut_bytes=len(lut_bin), bpp=BPP),
               open(os.path.join(outdir, 'spr.json'), 'w'))
-    print(f'stage {stage+1} live sprites ({BPP}bpp): {len(by_code)} codes, {n_ents} variants, '
+    print(f'stage {stage+1} live sprites ({BPP}bpp): {len(by_code)} 16x16 + {len(by_tall)} 16x32 codes, {n_ents} variants, '
           f'{len(bobs)} unique bobs, bobs.bank={len(bank)}B ({len(bank)//1024}KB chip), spr.lut={len(lut_bin)}B, bank.bin=16KB')
 
 if __name__ == '__main__':

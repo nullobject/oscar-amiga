@@ -21,7 +21,7 @@ def find_tables(mem, code, lo_code):
                 break
     return tabs
 
-def table_entries(mem, tab, code, lo_code, hi_code=0x10000):
+def table_entries(mem, tab, code, lo_code, hi_code=0x10000, deny=()):
     ents = []
     a = tab
     limit = 0x10000
@@ -29,7 +29,7 @@ def table_entries(mem, tab, code, lo_code, hi_code=0x10000):
         w = mem.w(a)
         if w == 0 or (w >> 8) == 0:
             ents.append(None); a += 2; continue
-        if not (lo_code <= w < hi_code) or not mem.has(w):
+        if not (lo_code <= w < hi_code) or not mem.has(w) or w in deny:
             break
         ents.append(w)
         if w > tab: limit = min(limit, w)
@@ -37,16 +37,19 @@ def table_entries(mem, tab, code, lo_code, hi_code=0x10000):
     while ents and ents[-1] is None: ents.pop()
     return ents
 
-def run(romdir, which, extra=()):
+def run(romdir, which, extra=(), deny=()):
+    """deny: addresses known to be data; a jump table never points at one"""
     mem = D.build(romdir, which)
-    lo_code = 0x4000
-    entries = set([mem.w(0xFFFE), mem.w(0xFFFC), mem.w(0xFFF8)]) | set(extra)
+    # the main CPU's banked window 4000-7FFF holds only data, so its jump tables point at 8000 and up
+    lo_code = 0x4000 if which == 'sub' else 0x8000
+    # reset, NMI and IRQ; an unused vector points into the vector table itself
+    entries = set(v for v in (mem.w(0xFFFE), mem.w(0xFFFC), mem.w(0xFFF8)) if v < 0xFFF0) | set(extra)
     tables = {}
     while True:
         code, xref, subs = D.trace(mem, entries)
         new = False
         for tab, site in find_tables(mem, code, lo_code).items():
-            ents = table_entries(mem, tab, code, lo_code)
+            ents = table_entries(mem, tab, code, lo_code, deny=deny)
             tables[tab] = (site, ents)
             for e in ents:
                 if e is not None and e not in entries:

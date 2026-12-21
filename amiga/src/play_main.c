@@ -40,7 +40,7 @@ extern struct GfxBase *GfxBase;
 extern uint8_t oscar_ram[16384];
 extern uint8_t oscar_sprbuf[2048];
 extern uint8_t oscar_in0, oscar_in1, oscar_in2, oscar_vblank;
-extern uint8_t oscar_dsw0, oscar_dsw1, oscar_bank, oscar_skip_sprdma;
+extern uint8_t oscar_dsw0, oscar_dsw1, oscar_bank, oscar_skip_sprdma, oscar_live_nocopy;
 extern uint16_t oscar_scroll_x, oscar_scroll_y;
 extern int16_t oscar_idle_override, oscar_idle_sub_override;
 extern const uint8_t *oscar_stage_bank;
@@ -231,6 +231,7 @@ int main(void) {
 
   /* Bind Stage 1's 16KB ed09 ROM bank and boot 1-player Stage 1 game logic */
   oscar_stage_bank = stage.rom_bank;
+  oscar_live_nocopy = 1;
   oscar_dsw0 = 0x7F;
   oscar_dsw1 = 0xBF;
   oscar_in0 = oscar_in1 = 0xFF;
@@ -268,7 +269,8 @@ int main(void) {
   uint32_t flipped = clock_tick();
 
   uint32_t tick = 2;
-  uint32_t pictures = 0, logic_sum = 0, draw_sum = 0, bobs_sum = 0;
+  uint32_t pictures = 0, lg1_sum = 0, lg2_sum = 0, hud_sum = 0, sprc_sum = 0, draw_sum = 0, bobs_sum = 0;
+  uint32_t ph_sum[SCENE_PHASES] = {0, 0, 0, 0};
   uint16_t logic_max = 0, draw_max = 0, total_max = 0;
   uint32_t took[4] = {0, 0, 0, 0};
 
@@ -282,31 +284,32 @@ int main(void) {
     /* Mix raster beam into arcade RNG */
     oscar_ram[0x1D] ^= (uint8_t)BEAM_LINE();
 
-    /* Tick 2 (runs right before drawing so sprites & camera are fresh) */
+    /* Tick 1 (logic only: skips sprites_build & sprite DMA, ~100 lines) */
+    uint32_t tl0 = clock_tick();
+    step_game_tick(tick++, 1);
+    uint16_t lg1 = (uint16_t)(clock_tick() - tl0);
+
+    /* Tick 2 (runs right before drawing so sprites & camera are fresh; reads $3000 directly) */
     uint32_t tl1 = clock_tick();
     step_game_tick(tick++, 0);
     uint16_t lg2 = (uint16_t)(clock_tick() - tl1);
+    uint16_t logic_lines = (uint16_t)(lg1 + lg2);
 
-    /* Wait for active display to end so blitting runs in the fast blank lines */
-    while (BEAM_LINE() >= SYNC_LINE && BEAM_LINE() < DISPLAY_BOTTOM) continue;
     uint32_t td0 = clock_tick();
 #if !defined(NOHUD)
     hud_sync_ram(oscar_ram);
     hud_draw();
 #endif
+    uint32_t td1 = clock_tick();
     cam_x = (int16_t)oscar_scroll_x;
     cam_y = (int16_t)(oscar_scroll_y + 8);
     scene_begin(cam_x, cam_y);
-    uint16_t nbobs = sprites_draw_live(&stage, oscar_sprbuf, oscar_ram[0x40], cam_x, cam_y);
+    uint32_t td2 = clock_tick();
+    uint16_t nbobs = sprites_draw_live(&stage, oscar_ram + 0x3000, oscar_ram[0x40], cam_x, cam_y);
+    uint32_t td3 = clock_tick();
     scene_end();
     blit_wait();
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
-
-    /* Tick 1 of the next picture (logic only, no sprite DMA copy) */
-    uint32_t tl0 = clock_tick();
-    step_game_tick(tick++, 1);
-    uint16_t lg1 = (uint16_t)(clock_tick() - tl0);
-    uint16_t logic_lines = (uint16_t)(lg1 + lg2);
 
     /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames */
     uint32_t now;
@@ -327,8 +330,12 @@ int main(void) {
     flipped = now;
     took[n]++;
     pictures++;
-    logic_sum += logic_lines;
+    lg1_sum += lg1;
+    lg2_sum += lg2;
+    hud_sum += (uint16_t)(td1 - td0);
+    sprc_sum += (uint16_t)(td3 - td2);
     draw_sum += draw_lines;
+    for (short p = 0; p < SCENE_PHASES; p++) ph_sum[p] += scene_phase[p];
     bobs_sum += nbobs;
     if (logic_lines > logic_max) logic_max = logic_lines;
     if (draw_lines > draw_max) draw_max = draw_lines;
@@ -370,10 +377,20 @@ int main(void) {
             (unsigned long)pictures, (unsigned long)tick, (unsigned long)bobs_sum, (unsigned long)sprites_missing);
     fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu\n",
             (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3]);
-    fprintf(out, "logic_avg %lu logic_max %u draw_avg %lu draw_max %u total_max %u (budget %u)\n",
-            pictures ? (unsigned long)(logic_sum / pictures) : 0UL, (unsigned)logic_max,
+    fprintf(out, "logic_avg %lu (t1=%lu t2=%lu) logic_max %u draw_avg %lu draw_max %u total_max %u (budget %u)\n",
+            pictures ? (unsigned long)((lg1_sum + lg2_sum) / pictures) : 0UL,
+            pictures ? (unsigned long)(lg1_sum / pictures) : 0UL,
+            pictures ? (unsigned long)(lg2_sum / pictures) : 0UL,
+            (unsigned)logic_max,
             pictures ? (unsigned long)(draw_sum / pictures) : 0UL, (unsigned)draw_max,
             (unsigned)total_max, (unsigned)BUDGET);
+    fprintf(out, "draw_phases avg: hud=%lu tiles=%lu erase=%lu bobs+conv=%lu (scene_bobs=%lu) front=%lu\n",
+            pictures ? (unsigned long)(hud_sum / pictures) : 0UL,
+            pictures ? (unsigned long)(ph_sum[0] / pictures) : 0UL,
+            pictures ? (unsigned long)(ph_sum[1] / pictures) : 0UL,
+            pictures ? (unsigned long)(sprc_sum / pictures) : 0UL,
+            pictures ? (unsigned long)(ph_sum[2] / pictures) : 0UL,
+            pictures ? (unsigned long)(ph_sum[3] / pictures) : 0UL);
     fprintf(out, "chip_before %lu chip_display %lu chip_loaded %lu stage_chip %lu stage_any %lu\n",
             (unsigned long)chip_before, (unsigned long)chip_display, (unsigned long)chip_playing,
             (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);

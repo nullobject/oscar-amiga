@@ -1,0 +1,8 @@
+# Arcade ROMs and everything derived from them stay out of the repository.
+roms/
+out/
+amiga/build/
+# MAME driver sources fetched for reference (see README).
+mame/
+__pycache__/
+*.pyc

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Convert an Oscar stage (from the arcade ROMs) into Amiga OCS prototype assets.
+
+usage: convert_stage.py <romdir> <stagepal.pkl> <play.state> <stage> <outdir>
+
+Outputs (all big-endian):
+  stage.pal   32 x uint16 Amiga colours (index 0 reserved black for the border)
+  stage.map   width x height uint16 tile ids, row-major (id 0 = blank)
+  stage.bank  tiles, 5 planes interleaved, every plane-row word stored twice (see nearbuf.h)
+  stage.inc   asm equates;  ref_map.png  the map rendered with the Amiga palette
+"""
+import sys, os, pickle, struct
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
+from oscar_emu import Oscar, W_RGB
+from PIL import Image
+import numpy as np
+
+romdir, palpkl, state, stage, outdir = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+NCOL, BPP = 32, 5
+m = Oscar(romdir)
+
+def dac(v):  # arcade 4-bit channel -> 0..255 through the RM-C3 resistor weights
+    return W_RGB[0] * (v & 1) + W_RGB[1] * ((v >> 1) & 1) + W_RGB[2] * ((v >> 2) & 1) + W_RGB[3] * ((v >> 3) & 1)
+
+# 1. palette: quantise real gameplay frames (background + sprites + HUD share the 32 colours)
+m.restore(open(state, 'rb').read()); m.dsw1 = 0xBF
+frames = []
+for i in range(1700):
+    m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
+    m.run_frame()
+    if i % 34 == 33: frames.append(m.frame_rgb()[0])
+big = Image.fromarray(np.concatenate(frames, axis=0), 'RGB')
+q = big.quantize(colors=NCOL - 1, method=Image.MEDIANCUT, kmeans=4, dither=Image.NONE)
+pal = np.array(q.getpalette()[:(NCOL - 1) * 3], np.float32).reshape(NCOL - 1, 3)
+pal4 = np.clip(np.round(pal / 17), 0, 15).astype(np.int32)
+amiga = [0x000] + [int(r) << 8 | int(g) << 4 | int(b) for r, g, b in pal4]
+amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga], np.float32)
+
+# 2. stage palette (arcade) -> nearest Amiga index (never 0)
+res = pickle.load(open(palpkl, 'rb'))
+raw = np.frombuffer(res[stage]['pal'], '>u2').astype(np.int32) & 0xFFF
+src_rgb = np.stack([dac(raw & 15), dac((raw >> 4) & 15), dac((raw >> 8) & 15)], axis=1).astype(np.float32)
+wts = np.array([0.30, 0.59, 0.11], np.float32)
+d = (((src_rgb[:, None, :] - amiga_rgb[None, 1:, :]) ** 2) * wts).sum(axis=2)
+remap = d.argmin(axis=1) + 1            # arcade palette entry (0..511) -> Amiga colour 1..31
+
+# 3. map
+base = (stage // 2) * 0x4000 + (stage & 1) * 0x2000
+vertical = stage >= 5
+W, H = (32, 128) if vertical else (128, 32)
+words = np.zeros((H, W), np.int32)
+for s in range(8):
+    for strip in range(2):
+        o = base + s * 0x200 + strip * 0x1000
+        dd = np.frombuffer(m.bankrom[o:o + 0x200], '>u2').reshape(16, 16)
+        if vertical: words[s * 16:s * 16 + 16, strip * 16:strip * 16 + 16] = dd
+        else: words[strip * 16:strip * 16 + 16, s * 16:s * 16 + 16] = dd
+
+# 4. tiles: one Amiga tile per distinct remapped 16x16 image
+tiles = [np.zeros((16, 16), np.uint8)]
+index = {tiles[0].tobytes(): 0}
+ids = np.zeros((H, W), np.uint16)
+for r in range(H):
+    for c in range(W):
+        w = int(words[r, c])
+        img = remap[384 + ((w >> 12) & 7) * 16 + m.tiles[(w & 0xFFF) % 2048].astype(np.int32)].astype(np.uint8)
+        k = img.tobytes()
+        if k not in index:
+            index[k] = len(tiles); tiles.append(img)
+        ids[r, c] = index[k]
+
+bank = bytearray()
+for t in tiles:
+    for y in range(16):
+        for p in range(BPP):
+            wv = 0
+            for x in range(16): wv = (wv << 1) | ((int(t[y, x]) >> p) & 1)
+            bank += struct.pack('>HH', wv, wv)
+
+os.makedirs(outdir, exist_ok=True)
+open(os.path.join(outdir, 'stage.pal'), 'wb').write(struct.pack('>%dH' % NCOL, *amiga))
+open(os.path.join(outdir, 'stage.map'), 'wb').write(ids.astype('>u2').tobytes())
+open(os.path.join(outdir, 'stage.bank'), 'wb').write(bank)
+open(os.path.join(outdir, 'stage.inc'), 'w').write('LEVEL_W equ %d\nLEVEL_H equ %d\nNUM_TILES equ %d\n' % (W, H, len(tiles)))
+open(os.path.join(outdir, 'stage.h'), 'w').write('#define LEVEL_W %d\n#define LEVEL_H %d\n#define NUM_TILES %d\n' % (W, H, len(tiles)))
+ref = np.zeros((H * 16, W * 16), np.uint8)
+for r in range(H):
+    for c in range(W): ref[r * 16:r * 16 + 16, c * 16:c * 16 + 16] = tiles[ids[r, c]]
+Image.fromarray(amiga_rgb.astype(np.uint8)[ref], 'RGB').save(os.path.join(outdir, 'ref_map.png'))
+src_cols = len(np.unique(raw[384 + ((words >> 12) & 7) * 16][..., None] * 0 + 0)) if False else None
+print('stage %d: %dx%d tiles, %d distinct Amiga tiles (bank %d bytes chip), palette %s' %
+      (stage, W, H, len(tiles), len(bank), ' '.join('%03X' % c for c in amiga)))

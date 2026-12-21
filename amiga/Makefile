@@ -1,0 +1,41 @@
+# Oscar OCS display prototype. Same toolchain as eloquent-inmates: vbcc (+kick13),
+# NDK 1.3 (NDK_INC), fs-uae. The assets in build/ come from tools/convert_stage.py
+# and tools/convert_sprites.py (run from the folder above; see their docstrings).
+# DEFS=-DBENCH: play the recording once, write build/result.txt and exit.
+# DEFS=-DFREEZE=n: stop on recorded frame n (to compare with build/ref_frame_n.png).
+CONFIG = +kick13
+EXE = build/oscar
+SRC = src/main.c src/scene.c src/nearbuf.c src/blit.c
+OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/assets.o
+ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/bobs.bank build/bobs.tab build/replay.bin build/replay.h
+KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
+OPT_scene = -O3
+OPT_nearbuf = -O3
+
+# Rebuild when DEFS changes (make only sees timestamps otherwise).
+build/defs.stamp: FORCE
+	@echo '$(DEFS)' | cmp -s - $@ || echo '$(DEFS)' > $@
+FORCE:
+
+.DEFAULT_GOAL := all
+all: $(EXE)
+	mkdir -p build/s
+	echo sys:oscar > build/s/startup-sequence
+
+$(EXE): $(OBJ)
+	vc $(CONFIG) -lamiga -lauto -o $@ $^
+
+build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/defs.stamp
+	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+
+build/assets.o: src/assets.s $(ASSETS)
+	vasmm68k_mot -quiet -Fhunk -o $@ $<
+
+# Stock A500: OCS, 512K chip + 512K slow, Kickstart 1.3.
+run: all
+	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0
+
+clean:
+	rm -f build/*.o $(EXE)
+
+.PHONY: all run clean

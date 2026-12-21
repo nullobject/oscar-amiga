@@ -10,7 +10,8 @@ box of their pixels. Bobs are unique by image after remapping to the Amiga palet
   bobs.bank    chip data: per bob, image then mask; planes interleaved, w words per plane row
   bobs.tab     per bob: uint16 w_words, uint16 h_px, uint32 offset into bobs.bank
   replay.bin   per frame: uint16 cam_x, cam_y, count, then count x (int16 world_x, world_y, uint16 bob)
-  replay.h     counts;  ref_frame_<n>.png  reference composites for chosen frames
+  replay.h     counts;  ref_frame_<n>.png  reference composites for chosen frames;
+  refs/fNNNN.png  the same for every odd frame
 """
 import sys, os, struct, json, re
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -112,7 +113,10 @@ for cx, cy, items in frames:
 open(os.path.join(outdir, 'bobs.bank'), 'wb').write(bank)
 open(os.path.join(outdir, 'bobs.tab'), 'wb').write(tab)
 open(os.path.join(outdir, 'replay.bin'), 'wb').write(rep)
-open(os.path.join(outdir, 'replay.h'), 'w').write('#define NUM_BOBS %d\n#define REPLAY_FRAMES %d\n' % (len(bobs), len(frames)))
+# Most background a frame can need saved (each bob one word wider for its shift), rounded up.
+save = max(sum((bobs[b].shape[1] // 16 + 1) * 2 * bobs[b].shape[0] * BPP for _, _, b in it) for _, _, it in frames)
+save = (save + 1023) & ~1023
+open(os.path.join(outdir, 'replay.h'), 'w').write('#define NUM_BOBS %d\n#define REPLAY_FRAMES %d\n#define MAX_SAVE_BYTES %d\n' % (len(bobs), len(frames), save))
 
 cells = [sum(bobs[b].size // 256 for _, _, b in it) for _, _, it in frames]
 cnt = [len(it) for _, _, it in frames]
@@ -123,15 +127,26 @@ print('bobs/frame avg %.1f max %d; 16x16 cells/frame avg %.1f p95 %d max %d (fra
 print('camera x %d..%d y %d..%d' % (min(f[0] for f in frames), max(f[0] for f in frames), min(f[1] for f in frames), max(f[1] for f in frames)))
 ref_map = np.array(Image.open(os.path.join(outdir, 'ref_map.png')).convert('RGB'))
 rgb8 = amiga_rgb.astype(np.uint8)
-picks = sorted(set([busiest, len(frames) // 3, len(frames) - 1]))
-for n in picks:
+def composite(n):
     cx, cy, items = frames[n]
     canvas = np.zeros((512 + 256, 2048 + 256, 3), np.uint8); canvas[:512, :2048] = ref_map
     for wx, wy, bid in items:
         b = bobs[bid]; hh, ww = b.shape
-        for y in range(hh):
-            for x in range(ww):
-                if b[y, x] and 0 <= wy + y < 512 and 0 <= wx + x < 2048: canvas[wy + y, wx + x] = rgb8[b[y, x]]
-    Image.fromarray(canvas[cy:cy + 240, cx:cx + 256]).save(os.path.join(outdir, 'ref_frame_%d.png' % n))
+        y0, x0 = max(wy, 0), max(wx, 0)
+        part = b[y0 - wy:, x0 - wx:]
+        view = canvas[y0:y0 + part.shape[0], x0:x0 + part.shape[1]]
+        part = part[:view.shape[0], :view.shape[1]]
+        view[part > 0] = rgb8[part[part > 0]]
+    return canvas[cy:cy + 240, cx:cx + 256]
+# The 25 fps display shows every second recorded frame (the odd ones); all of
+# them are written to refs/ so a live screenshot can be matched to one.
+os.makedirs(os.path.join(outdir, 'refs'), exist_ok=True)
+for n in range(1, len(frames), 2):
+    Image.fromarray(composite(n)).save(os.path.join(outdir, 'refs', 'f%04d.png' % n))
+picks = sorted(set([busiest | 1, (len(frames) // 3) | 1, (len(frames) - 1) | 1]))
+for n in picks:
+    cx, cy, items = frames[n]
+    Image.fromarray(composite(n)).save(os.path.join(outdir, 'ref_frame_%d.png' % n))
     print('reference frame %d: camera (%d,%d), %d bobs, %d cells' % (n, cx, cy, len(items), cells[n]))
+print('saved-background area: %d bytes per buffer' % save)
 json.dump(dict(picks=picks, cams=[frames[n][:2] for n in picks], cells=cells), open(os.path.join(outdir, 'replay.json'), 'w'))

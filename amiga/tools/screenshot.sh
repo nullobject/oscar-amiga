@@ -2,7 +2,7 @@
 # Boot build/ in fs-uae (stock A500) and save the emulator's own framebuffer dump.
 # Adapted from eloquent-inmates' tools/screenshot.sh (Hyprland key injection).
 # Only stops the fs-uae it started.
-# usage: tools/screenshot.sh <out-without-ext> [wait_seconds]
+# usage: [SHOTS=n] tools/screenshot.sh <out-without-ext> [wait_seconds]
 set -euo pipefail
 out="${1:?usage: screenshot.sh <out> [wait_seconds]}"
 wait_s="${2:-20}"
@@ -23,11 +23,18 @@ hypr_dispatch() {
 }
 hypr_dispatch "hl.dsp.focus{ window = 'address:$addr' }" "focuswindow address:$addr"
 sleep 1
-hypr_dispatch "hl.dsp.send_shortcut{ mods = 0, key = 'F11', window = 'address:$addr' }" "sendshortcut , F11, address:$addr"
-sleep 1.5
-ls "$shotdir"
-full="$(ls -t "$shotdir"/*-full-*.png 2>/dev/null | head -1 || true)"
-crop="$(ls -t "$shotdir"/*-crop-*.png 2>/dev/null | head -1 || true)"
-[ -n "$crop" ] || { echo "FAILED - no screenshot in $shotdir" >&2; tail -5 "$shotdir/fsuae.log" >&2; exit 1; }
-cp "$crop" "$out.png"; [ -n "$full" ] && cp "$full" "$out-full.png"
-echo "captured $out.png"
+shots="${SHOTS:-1}"   # SHOTS=n takes n screenshots, a little apart: <out>-1.png ... <out>-n.png
+for i in $(seq "$shots"); do
+  hypr_dispatch "hl.dsp.send_shortcut{ mods = 0, key = 'F11', window = 'address:$addr' }" "sendshortcut , F11, address:$addr"
+  sleep 1.7
+done
+n="$(ls "$shotdir"/*-crop-*.png 2>/dev/null | wc -l)"
+[ "$n" -ge 1 ] || { echo "FAILED - no screenshot in $shotdir" >&2; tail -5 "$shotdir/fsuae.log" >&2; exit 1; }
+if [ "$shots" = 1 ]; then
+  cp "$(ls -t "$shotdir"/*-crop-*.png | head -1)" "$out.png"
+  echo "captured $out.png"
+else
+  i=1
+  for f in $(ls -tr "$shotdir"/*-crop-*.png); do cp "$f" "$out-$i.png"; i=$((i + 1)); done
+  echo "captured $n screenshots as $out-N.png"
+fi

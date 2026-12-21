@@ -7,7 +7,7 @@ Outputs (all big-endian):
   stage.pal   32 x uint16 Amiga colours (index 0 reserved black for the border and bob
               transparency; entries past the colour count are zero)
   stage.map   width x height uint16 tile ids, row-major (id 0 = blank)
-  stage.bank  tiles, 4 or 5 planes interleaved, every plane-row word stored twice (see nearbuf.h)
+  stage.bank  tiles, 4 or 5 planes interleaved, one word per plane row
   stage.inc   asm equates;  ref_map.png  the map rendered with the Amiga palette
 """
 import sys, os, pickle, struct
@@ -80,7 +80,7 @@ for t in tiles:
         for p in range(BPP):
             wv = 0
             for x in range(16): wv = (wv << 1) | ((int(t[y, x]) >> p) & 1)
-            bank += struct.pack('>HH', wv, wv)
+            bank += struct.pack('>H', wv)
 
 os.makedirs(outdir, exist_ok=True)
 open(os.path.join(outdir, 'stage.pal'), 'wb').write(struct.pack('>32H', *amiga))

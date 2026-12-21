@@ -2,15 +2,15 @@
 # NDK 1.3 (NDK_INC), fs-uae. The assets in build/ come from tools/convert_stage.py
 # and tools/convert_sprites.py (run from the folder above; see their docstrings).
 # DEFS=-DBENCH: play the recording once, write build/result.txt and exit.
-# DEFS=-DFREEZE=n: stop on recorded frame n (to compare with build/ref_frame_n.png).
+# DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/).
+# DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 CONFIG = +kick13
 EXE = build/oscar
-SRC = src/main.c src/scene.c src/nearbuf.c src/blit.c
+SRC = src/main.c src/scene.c src/blit.c
 OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/assets.o
 ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/bobs.bank build/bobs.tab build/replay.bin build/replay.h
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
-OPT_nearbuf = -O3
 
 # Rebuild when DEFS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE

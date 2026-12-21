@@ -17,13 +17,14 @@ set, unzipped, in `roms/`.
     and autopilot runs, per-frame statistics, CPU load, per-stage palettes,
     full-level map renders, 32-colour test
 - `amiga/` — the OCS prototype (vbcc `+kick13`, NDK 1.3, fs-uae)
-  - `src/` — 256x240, 5-bitplane scrolling playfield with blitter sprites.
-    `nearbuf.c/.h`, `blit.c/.h` and `scroll.h` come from the eloquent-inmates
-    engine.
+  - `src/` — 256x240, 4- or 5-bitplane scrolling playfield with blitter sprites,
+    double-buffered and drawn at 25 fps (each picture stands for two game
+    frames). `blit.c/.h` come from the eloquent-inmates engine.
   - `tools/convert_stage.py`, `tools/convert_sprites.py` — build the Amiga
     assets from the ROMs and from a recording of real gameplay
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — check the
-    prototype in fs-uae against reference renders, and time it
+    prototype in fs-uae against reference renders (`compare_live.py` matches
+    screenshots of the running program, to catch tearing), and time it
 
 ## Regenerating the data
 

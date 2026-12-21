@@ -271,24 +271,28 @@ static void start_sfx(enum SfxId id, uint16_t period, uint16_t vol, uint8_t dur_
 
   /* Choose a free channel, or steal the lowest-priority (or shortest-remaining) channel */
   uint8_t best = 0;
+  bool stealing = true;
   for (uint8_t c = 0; c < 4; c++) {
     if (ch_ticks[c] == 0) {
       best = c;
+      stealing = false;
       break;
     }
     if (ch_prio[c] < ch_prio[best] || (ch_prio[c] == ch_prio[best] && ch_ticks[c] < ch_ticks[best])) {
       best = c;
     }
   }
-  if (ch_ticks[best] > 0 && ch_prio[best] > prio) return;
+  /* Never steal an active channel for low-priority sounds (e.g. footsteps prio 0) or higher-prio active SFX */
+  if (stealing && (prio == 0 || ch_prio[best] > prio)) return;
 
   uint16_t bit = (uint16_t)(1U << best);
-  custom.dmacon = bit; /* stop channel cleanly */
-  custom.aud[best].ac_vol = 0;
-
-  /* Wait 1 raster line (~64 us) so Paula cleanly drops DMA before reloading */
-  uint16_t l0 = BEAM_LINE();
-  while (BEAM_LINE() == l0) continue;
+  if (stealing) {
+    /* Only busy-wait 1 raster line when actually stealing an active DMA channel */
+    custom.dmacon = bit;
+    custom.aud[best].ac_vol = 0;
+    uint16_t l0 = BEAM_LINE();
+    while (BEAM_LINE() == l0) continue;
+  }
 
   custom.aud[best].ac_ptr = (UWORD *)(sample_buf + sfx[id].offset);
   custom.aud[best].ac_len = (UWORD)(sfx[id].bytes >> 1);

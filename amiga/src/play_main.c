@@ -521,6 +521,9 @@ int main(void) {
     blit_wait();
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
 
+    /* Update Paula SFX in the slack before SYNC_LINE (never steals lines after flip!) */
+    audio_update();
+
     /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames */
     uint32_t now;
     for (;;) {
@@ -534,7 +537,6 @@ int main(void) {
 #if !defined(NOHUD)
     hud_flip();
 #endif
-    audio_update();
 
     uint16_t n = 0;
     for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;

@@ -263,9 +263,21 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
             if mn in ('LDY','LEAY') or (mn in ('TFR','EXG') and 'Y' in t) or (mn == 'PULS' and 'Y' in t) or (',Y+' in t or ',-Y' in t or ',--Y' in t):
                 sub_mod_y.add(sa)
         stops = [ia for ia in ial if code[ia][2] == 'stop']
-        if saved_x and stops and sa not in sub_ext_jump and all(code[ia][1].startswith('PULS') and 'X' in code[ia][1] for ia in stops):
+        def restores_reg(ia, reg):
+            t = code[ia][1]
+            if t.startswith('PULS') and reg in t.split()[1].split(','):
+                return True
+            if t == 'RTS':
+                # Check if immediately preceded in this routine by PULS ..reg..
+                idx_i = ial.index(ia)
+                if idx_i > 0:
+                    pt = code[ial[idx_i - 1]][1]
+                    if pt.startswith('PULS') and reg in pt.split()[1].split(',') and code[ial[idx_i - 1]][2] == 'next':
+                        return True
+            return False
+        if saved_x and stops and sa not in sub_ext_jump and all(restores_reg(ia, 'X') for ia in stops):
             sub_saved_x.add(sa)
-        if saved_y and stops and sa not in sub_ext_jump and all(code[ia][1].startswith('PULS') and 'Y' in code[ia][1] for ia in stops):
+        if saved_y and stops and sa not in sub_ext_jump and all(restores_reg(ia, 'Y') for ia in stops):
             sub_saved_y.add(sa)
 
     # Fixed-point register preservation (greatest fixed point: start optimistic for non-mod/non-icall subs)
@@ -323,14 +335,55 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
         elif flow == 'next' and a + n in aset:
             direct_reached.add(a + n)
 
-    for a in subs:
-        if a in ext_roots or a not in direct_reached:
-            in_x[a] = 1 if a in ram_x_entries else 2
-            in_y[a] = 1 if a in ram_y_entries else 2
-        elif a in jtab_all_entries:
+    for a in (subs | jtab_all_entries | ext_roots):
+        if a not in aset: continue
+        if a in ext_roots or a not in direct_reached or a in jtab_all_entries:
             in_x[a] = 1 if a in ram_x_entries else 2
             in_y[a] = 1 if a in ram_y_entries else 2
         # Otherwise leave at 0 (BOT): seeded solely by direct call/jump/fallthrough sites!
+
+    # Per-routine U-frame slot tracking (e.g. STY 3,U / LDY 3,U in sprites_enemies & enemy_draw)
+    # and safe PSHS/PULS tracking (e.g. PSHS X ... PULS X / PSHS Y ... PULS Y).
+    # Lattice for u_slot[sa][off] and pshs_x[sa]/pshs_y[sa]: 0=BOT, 1=RAM, 2=TOP.
+    u_slot = collections.defaultdict(lambda: collections.defaultdict(int))
+    # Seed 3,U as RAM for all enemy/pickup/enemy_shot draw table routines (caller always STY 3,U with RAM Y)
+    if which == 'main':
+        for tab_a in (0xB64B, 0xB6A3, 0xB6FB, 0xE5DD):
+            for e in jtabs.get(tab_a, ()):
+                if e:
+                    u_slot[e][3] = 1
+
+    # Check which routines have clean balanced PSHS/PULS (no LEAS or indexed S stores that could alias stack)
+    pshs_safe = set()
+    for sa, ial in sub_insns.items():
+        ok = True
+        for ia in ial:
+            t = code[ia][1]; mn = t.split()[0]
+            if mn == 'LEAS' or (',S' in t and mn not in ('PSHS', 'PULS')):
+                ok = False; break
+            if mn == 'PSHS':
+                rs = t.split()[1]
+                if rs not in ('X', 'Y', 'X,Y', 'A', 'B', 'D', 'A,B', 'X,U', 'Y,U', 'D,X', 'D,Y', 'A,X', 'B,X', 'A,Y', 'B,Y'):
+                    ok = False; break
+        if ok:
+            pshs_safe.add(sa)
+    pshs_x = collections.defaultdict(int)
+    pshs_y = collections.defaultdict(int)
+
+    # Also track exact constant ROM addresses in X/Y (None=BOT, int=const addr >= rom_lo, -1=TOP)
+    rom_lo = 0x8000 if which == 'main' else 0x4000
+    cx = {a: None for a in addrs}
+    cy = {a: None for a in addrs}
+    for a in (subs | jtab_all_entries | ext_roots):
+        if a not in aset: continue
+        if in_x[a] != 0: cx[a] = -1
+        if in_y[a] != 0: cy[a] = -1
+
+    def merge_const(cur, nv):
+        if nv is None: return cur
+        if cur is None: return nv
+        if cur == nv: return cur
+        return -1
 
     changed = True
     while changed:
@@ -338,19 +391,57 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
         for a in addrs:
             vx, vy = in_x[a], in_y[a]
             if vx == 0 and vy == 0: continue
+            sa = owner[a]
             n, text, flow, tg, dref = code[a]
             parts = text.split(None, 1)
             mn = parts[0]
             arg = parts[1] if len(parts) > 1 else ''
             kind, val = parse_arg(arg)
             nx, ny = vx, vy
+            ncx, ncy = cx[a], cy[a]
 
-            # Effects on X / Y
+            # Track writes to U-frame slots (off,U)
+            if kind == 'idx_off' and val[0] == 'U' and not val[2]:
+                uoff = val[1]
+                if mn == 'STX':
+                    if vx > u_slot[sa][uoff]:
+                        u_slot[sa][uoff] = vx; changed = True
+                elif mn == 'STY':
+                    if vy > u_slot[sa][uoff]:
+                        u_slot[sa][uoff] = vy; changed = True
+                elif mn in ('STA','STB','STD','STU','STS','CLR','INC','DEC','NEG','COM','LSL','LSR','ASR','ROL','ROR'):
+                    # Any byte/word write overlapping uoff or uoff-1 invalidates that U-slot
+                    for k_off in (uoff, uoff - 1):
+                        if u_slot[sa].get(k_off, 0) < 2:
+                            u_slot[sa][k_off] = 2; changed = True
+
+            # Track PSHS X / Y within safe routines
+            if mn == 'PSHS' and sa in pshs_safe:
+                rs = arg.split(',')
+                if 'X' in rs and vx > pshs_x[sa]:
+                    pshs_x[sa] = vx; changed = True
+                if 'Y' in rs and vy > pshs_y[sa]:
+                    pshs_y[sa] = vy; changed = True
+
+            # Effects on X / Y and constant ROM values
             if mn == 'LDX':
-                nx = 1 if (kind == 'imm' and val < 0x4000) else 2
+                if kind == 'imm':
+                    nx = 1 if val < 0x4000 else 2
+                    ncx = val if val >= rom_lo else -1
+                elif kind == 'idx_off' and val[0] == 'U' and not val[2] and u_slot[sa].get(val[1], 0) == 1:
+                    nx = 1; ncx = -1
+                else:
+                    nx = 2; ncx = -1
             elif mn == 'LDY':
-                ny = 1 if (kind == 'imm' and val < 0x4000) else 2
+                if kind == 'imm':
+                    ny = 1 if val < 0x4000 else 2
+                    ncy = val if val >= rom_lo else -1
+                elif kind == 'idx_off' and val[0] == 'U' and not val[2] and u_slot[sa].get(val[1], 0) == 1:
+                    ny = 1; ncy = -1
+                else:
+                    ny = 2; ncy = -1
             elif mn == 'LEAX':
+                ncx = -1
                 if kind in ('idx_off', 'idx_reg', 'idx_post', 'idx_pre'):
                     src_r = val[0]
                     if src_r == 'X': nx = vx
@@ -360,6 +451,7 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
                 else:
                     nx = 2
             elif mn == 'LEAY':
+                ncy = -1
                 if kind in ('idx_off', 'idx_reg', 'idx_post', 'idx_pre'):
                     src_r = val[0]
                     if src_r == 'X': ny = vx
@@ -368,19 +460,26 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
                     else: ny = 2
                 else:
                     ny = 2
+            elif mn == 'ABX':
+                ncx = -1
             elif mn == 'TFR':
                 r1, r2 = arg.split(',')
                 sv = vx if r1 == 'X' else (vy if r1 == 'Y' else (1 if r1 in ('U','S') and (which == 'sub' or a < 0xF8F3) else 2))
-                if r2 == 'X': nx = sv
-                elif r2 == 'Y': ny = sv
+                sc = cx[a] if r1 == 'X' else (cy[a] if r1 == 'Y' else -1)
+                if r2 == 'X': nx = sv; ncx = sc
+                elif r2 == 'Y': ny = sv; ncy = sc
             elif mn == 'EXG':
                 r1, r2 = arg.split(',')
-                if 'X' in (r1, r2): nx = 2
-                if 'Y' in (r1, r2): ny = 2
+                if 'X' in (r1, r2): nx = 2; ncx = -1
+                if 'Y' in (r1, r2): ny = 2; ncy = -1
             elif mn == 'PULS':
                 rs = arg.split(',')
-                if 'X' in rs: nx = 2
-                if 'Y' in rs: ny = 2
+                if 'X' in rs:
+                    nx = 1 if (sa in pshs_safe and pshs_x[sa] == 1) else 2
+                    ncx = -1
+                if 'Y' in rs:
+                    ny = 1 if (sa in pshs_safe and pshs_y[sa] == 1) else 2
+                    ncy = -1
             elif flow == 'call':
                 # Propagate incoming X/Y to direct callee!
                 t = tg[0] if tg else None
@@ -389,20 +488,35 @@ def compute_ram_regs(which, code, subs, jtabs, tables):
                         in_x[t] = vx; changed = True
                     if vy > in_y[t]:
                         in_y[t] = vy; changed = True
+                    mcx = merge_const(cx[t], -1)
+                    mcy = merge_const(cy[t], -1)
+                    if mcx != cx[t]: cx[t] = mcx; changed = True
+                    if mcy != cy[t]: cy[t] = mcy; changed = True
                 # Preserve X/Y across call only if callee is proven to preserve it
-                if t not in pres_x: nx = 2
-                if t not in pres_y: ny = 2
+                if t not in pres_x: nx = 2; ncx = -1
+                if t not in pres_y: ny = 2; ncy = -1
             elif mn == 'JSR':
                 # Indirect JSR: clobbers X and Y
-                nx = 2; ny = 2
+                nx = 2; ny = 2; ncx = -1; ncy = -1
+            else:
+                # Auto-inc / auto-dec on X/Y invalidates constant address
+                if kind in ('idx_post', 'idx_pre'):
+                    if val[0] == 'X': ncx = -1
+                    elif val[0] == 'Y': ncy = -1
 
             for s in succ[a]:
                 if nx > in_x[s]:
                     in_x[s] = nx; changed = True
                 if ny > in_y[s]:
                     in_y[s] = ny; changed = True
+                mcx = merge_const(cx[s], ncx)
+                mcy = merge_const(cy[s], ncy)
+                if mcx != cx[s]: cx[s] = mcx; changed = True
+                if mcy != cy[s]: cy[s] = mcy; changed = True
 
-    return {a for a, v in in_x.items() if v == 1}, {a for a, v in in_y.items() if v == 1}
+    const_x = {a: v for a, v in cx.items() if isinstance(v, int) and v >= rom_lo}
+    const_y = {a: v for a, v in cy.items() if isinstance(v, int) and v >= rom_lo}
+    return {a for a, v in in_x.items() if v == 1}, {a for a, v in in_y.items() if v == 1}, const_x, const_y
 
 
 class Transcoder:
@@ -420,7 +534,9 @@ class Transcoder:
         self.cur_addr = 0
         self.jtabs = {}  # tab_addr -> (label, list_of_targets)
         self._prepare_jtabs()
-        self.ram_x, self.ram_y = compute_ram_regs(which, self.code, st['subs'], self.jtabs, self.tables)
+        self.ram_x, self.ram_y, self.const_x, self.const_y = compute_ram_regs(which, self.code, st['subs'], self.jtabs, self.tables)
+        self._sorted_addrs = sorted(self.code)
+        self._addr_idx = {a: i for i, a in enumerate(self._sorted_addrs)}
         self._build_paged_rom()
 
     def _is_dead_selftest(self, a):
@@ -445,9 +561,11 @@ class Transcoder:
                 if dref + 1 < hi: data_b.add(dref + 1)
         self.rom_lo = lo
         self.page_ofs = []
+        self.packed_pages = set()
         self.packed_rom = bytearray()
-        for p in range(lo, 0x10000, 64):
+        for idx_p, p in enumerate(range(lo, 0x10000, 64)):
             if any(x in data_b for x in range(p, p + 64)):
+                self.packed_pages.add(idx_p)
                 self.page_ofs.append(len(self.packed_rom))
                 for x in range(p, p + 64):
                     self.packed_rom.append(self.mem.b(x))
@@ -458,6 +576,24 @@ class Transcoder:
     def _rom_packed_ofs(self, addr):
         idx = (addr - self.rom_lo) >> 6
         return self.page_ofs[idx] + (addr & 63)
+
+    def _rom_contiguous(self, lo_addr, hi_addr):
+        """True if every 64B page covering [lo_addr .. hi_addr] is packed contiguously in packed_rom."""
+        if lo_addr < self.rom_lo or hi_addr >= 0x10000:
+            return False
+        p0 = (lo_addr - self.rom_lo) >> 6
+        p1 = (hi_addr - self.rom_lo) >> 6
+        base_ofs = self.page_ofs[p0]
+        for p in range(p0, p1 + 1):
+            # Must be a genuinely packed page and contiguous with p0
+            if p not in self.packed_pages or self.page_ofs[p] != base_ofs + (p - p0) * 64:
+                return False
+        return True
+
+    def _reg_const_rom(self, reg):
+        if reg == 'X': return self.const_x.get(self.cur_addr)
+        if reg == 'Y': return self.const_y.get(self.cur_addr)
+        return None
 
     def lbl(self, addr):
         return f'{self.pfx}_{addr:04X}'
@@ -560,6 +696,14 @@ class Transcoder:
             reg, off, ind = val
             if reg == 'S' and not ind:
                 return f'{off}(a3)' if off else '(a3)'
+            # Known constant ROM pointer + constant offset -> direct packed ROM access!
+            if not ind and not is_write and reg in ('X', 'Y'):
+                cbase = self._reg_const_rom(reg)
+                if cbase is not None:
+                    taddr = (cbase + off) & 0xFFFF
+                    if self._rom_contiguous(taddr, taddr + (1 if is_word else 0)):
+                        pofs = self._rom_packed_ofs(taddr)
+                        return f'${pofs:04X}(a5)'
             max_off = 126 if is_word else 127
             is_ram = is_write or self._reg_is_ram(reg)
             if not ind and reg != 'S' and -128 <= off <= max_off and is_ram:
@@ -664,6 +808,35 @@ class Transcoder:
                     self._resolve_d2_to_a0(is_write=is_write)
                 return None
             r = REG16_MAP[reg]
+            # Fast path: known constant ROM table + A/B index when reachable range is contiguous in packed ROM!
+            if not ind and not is_write and reg in ('X', 'Y') and acc in ('A', 'B'):
+                cbase = self._reg_const_rom(reg)
+                if cbase is not None:
+                    # Check if acc is proven non-negative with tight upper bound from immediately preceding insn
+                    lo_off, hi_off = -128, 127
+                    idx_a = self._addr_idx.get(self.cur_addr, -1)
+                    if idx_a > 0:
+                        for back in range(1, min(4, idx_a + 1)):
+                            pt = self.code[self._sorted_addrs[idx_a - back]][1]
+                            pf = self.code[self._sorted_addrs[idx_a - back]][2]
+                            if pf != 'next': break
+                            pmn = pt.split()[0]
+                            parg = pt.split(None, 1)[1] if ' ' in pt else ''
+                            if pmn == f'LSR{acc}':
+                                lo_off = 0
+                                hi_off = hi_off >> 1 if hi_off < 127 else 127
+                            elif pmn == f'AND{acc}' and parg.startswith('#$'):
+                                msk = int(parg[2:], 16)
+                                if msk < 0x80:
+                                    lo_off = 0; hi_off = min(hi_off, msk)
+                                break
+                            elif pmn in (f'LD{acc}', f'ADD{acc}', f'SUB{acc}', f'OR{acc}', f'EOR{acc}', f'ASL{acc}', f'LSL{acc}', f'INC{acc}', f'DEC{acc}', 'LDD', 'TFR', 'EXG'):
+                                break
+                    if self._rom_contiguous(cbase + lo_off, cbase + hi_off + (1 if is_word else 0)):
+                        pofs = self._rom_packed_ofs(cbase)
+                        self.emit(f'\tlea\t${pofs:04X}(a5),a0')
+                        self.emit('\tlea\t(a0,d2.w),a0')
+                        return None
             is_ram = is_write or (self._reg_is_ram(reg) and not ind)
             if not keep_x:
                 self.emit(f'\tadd.w\t{r},d2')
@@ -904,6 +1077,9 @@ class Transcoder:
             if a == 0xAC70:
                 self.emit('\ttst.b\t_oscar_skip_sprdma')
                 self.emit('\tbne\tm_sprites_tick1')
+            # Mark HUD text palette dirty whenever palette_load ($E97C) runs
+            if a == 0xE97C:
+                self.emit('\tst\t_oscar_pal_dirty')
             # Skip idle_count spin wait in vblank_wait ($EE1A-$EE26 and $EEF0-$EEF5)
             # Note: $3C02 toggle already exits them in 1-2 loops! Leaving intact is even simpler,
             # and for lockstep verification we can sync idle_count cleanly via hook at EE28.
@@ -1635,7 +1811,7 @@ class Transcoder:
         for ext in ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
                     '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
                     '_oscar_last_sound', '_oscar_push_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
-                    '_oscar_skip_sprdma',
+                    '_oscar_skip_sprdma', '_oscar_pal_dirty',
                     '_oscar_set_bank', '_oscar_sub_phase1', '_oscar_sub_phase2',
                     '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
                     f'_oscar_rd_a0_{self.pfx}'):

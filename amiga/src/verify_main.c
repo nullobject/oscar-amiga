@@ -12,6 +12,8 @@ extern uint8_t oscar_dsw0, oscar_dsw1, oscar_bank;
 extern uint16_t oscar_scroll_x, oscar_scroll_y;
 extern int16_t oscar_idle_override;
 extern int16_t oscar_idle_sub_override;
+extern const uint8_t *oscar_bank_all;
+extern uint8_t oscar_bank_rom[];
 
 extern void oscar_run_frame(void);
 
@@ -56,6 +58,7 @@ int main(void) {
   fread(meta, 1, 8, fi);
   fclose(fi);
 
+  oscar_bank_all = oscar_bank_rom;
   oscar_bank = meta[0];
   oscar_dsw0 = meta[1];
   oscar_dsw1 = meta[2];

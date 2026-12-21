@@ -2,15 +2,17 @@
 ;
 ; Shared 6809 register convention:
 ;   d0.b = A, d1.b = B, d3.w = X, d4.w = Y, d5.w = U
-;   d2, d6, d7 = scratch
+;   d2, d6, d7 = scratch; a0, a1 = scratch
+;   a2 = active ROM 64B page offset table base (adjusted for direct (a2,d2.w))
 ;   a3 = 6809 S data stack pointer (inside _oscar_ram)
 ;   a4 = _oscar_ram ($0000-$3FFF)
-;   a5 = active ROM high base ($8000-$FFFF via signed d16(a5))
-;   a6 = active ROM low base  ($4000-$7FFF via signed d16(a6))
+;   a5 = active packed ROM data base (_oscar_main_rom or _oscar_sub_rom)
+;   a6 = active ed09 bank base - $4000 (main CPU $4000-$7FFF)
 
         section code,code
 
-        xdef    _oscar_rd_a0
+        xdef    _oscar_rd_a0_m
+        xdef    _oscar_rd_a0_s
         xdef    _oscar_daa
         xdef    _oscar_sprite_dma
         xdef    _oscar_set_bank
@@ -26,7 +28,9 @@
         xdef    _oscar_apply_bank
 
         xref    _oscar_main_rom
+        xref    _oscar_main_ptab
         xref    _oscar_sub_rom
+        xref    _oscar_sub_ptab
         xref    _oscar_m_clear_all
         xref    _oscar_m_game_init
         xref    _oscar_m_stage_vars_init
@@ -40,20 +44,36 @@
 
 ; ------------------------------------------------------------------
 ; Resolve 16-bit 6809 virtual address in d2.w -> 32-bit pointer in a0.
-; Preserves X flag and all registers except a0.
+; Uses 64-byte paged ROM data (a5 = packed data, a2 = adjusted page table).
+; Preserves X flag and d0, d1, d3, d4, d5, d6, d7, a2-a6.
 ; ------------------------------------------------------------------
-_oscar_rd_a0:
+_oscar_rd_a0_m:
         tst.w   d2
-        bmi.s   .hi
+        bmi.s   _rd_rom_page
         cmp.w   #$4000,d2
-        bge.s   .lo
+        bge.s   .bank
         lea     (a4,d2.w),a0
         rts
-.hi:
-        lea     (a5,d2.w),a0
-        rts
-.lo:
+.bank:
         lea     (a6,d2.w),a0
+        rts
+
+_oscar_rd_a0_s:
+        tst.w   d2
+        bmi.s   _rd_rom_page
+        cmp.w   #$4000,d2
+        bge.s   _rd_rom_page
+        lea     (a4,d2.w),a0
+        rts
+_rd_rom_page:
+        movea.w d2,a1                   ; save original ea (preserves X)
+        ror.w   #5,d2                   ; bits 15..6 -> bits 10..1 (preserves X)
+        and.w   #$07FE,d2               ; page * 2 (preserves X)
+        move.w  (a2,d2.w),d2            ; packed page offset in a5 (preserves X)
+        lea     (a5,d2.w),a0
+        move.w  a1,d2
+        and.w   #63,d2                  ; byte offset within 64B page (preserves X)
+        adda.w  d2,a0                   ; preserves X
         rts
 
 ; ------------------------------------------------------------------
@@ -147,10 +167,11 @@ _oscar_set_bank:
         move.w  (sp)+,ccr
         rts
 
-; Helper: reload main's a5/a6 from _oscar_bank
+; Helper: reload main's a5 (packed main ROM), a2 (page table - $400), a6 (ed09 bank)
 _load_main_bases:
         lea     _oscar_main_rom,a5
-        adda.l  #$8000,a5               ; so -$8000(a5) = main_rom[0]
+        lea     _oscar_main_ptab,a2
+        suba.w  #$400,a2                ; $8000 -> page*2 = $400 -> ptab[0]
         move.l  _oscar_stage_bank,a6
         cmpa.w  #0,a6
         bne.s   .lm_have
@@ -165,12 +186,11 @@ _load_main_bases:
         suba.w  #$4000,a6
         rts
 
-; Helper: load sub's a5/a6/a3/d5
+; Helper: load sub's a5 (packed sub ROM), a2 (page table - $200), a3/d5
 _load_sub_bases:
         lea     _oscar_sub_rom,a5
-        adda.l  #$C000,a5               ; sub_rom[$4000..$BFFF] = $8000..$FFFF
-        lea     _oscar_sub_rom,a6
-        suba.w  #$4000,a6               ; sub_rom[$0000..$3FFF] = $4000..$7FFF
+        lea     _oscar_sub_ptab,a2
+        suba.w  #$200,a2                ; $4000 -> page*2 = $200 -> ptab[0]
         lea     $0FFF(a4),a3            ; sub S stack
         move.w  #$0F7F,d5               ; sub U frame
         rts

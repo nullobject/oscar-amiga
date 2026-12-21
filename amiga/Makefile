@@ -137,7 +137,7 @@ build/live1.pak:
 
 play: $(PLAY_EXE) build/live1.pak
 
-PLAY_FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=512
+PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
 run-play: play
 	mkdir -p build/s
 	echo sys:oscar-play > build/s/startup-sequence

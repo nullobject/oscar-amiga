@@ -364,6 +364,37 @@ class Transcoder:
         self.jtabs = {}  # tab_addr -> (label, list_of_targets)
         self._prepare_jtabs()
         self.ram_x, self.ram_y = compute_ram_regs(which, self.code, st['subs'], self.jtabs, self.tables)
+        self._build_paged_rom()
+
+    def _build_paged_rom(self):
+        """Pack only 64-byte ROM pages containing non-code data, eliminating dead 6809 opcodes."""
+        lo = 0x8000 if self.which == 'main' else 0x4000
+        hi = 0x10000
+        code_b = set()
+        for a, c in self.code.items():
+            if lo <= a < hi:
+                code_b.update(range(a, a + c[0]))
+        data_b = set(range(lo, hi)) - code_b
+        # Also include any static ROM dref targets (in case self-test/checksum sweeps code)
+        for a, (n, text, flow, tg, dref) in self.code.items():
+            if dref is not None and lo <= dref < hi and not text.startswith(('JMP', 'JSR')):
+                data_b.add(dref)
+                if dref + 1 < hi: data_b.add(dref + 1)
+        self.rom_lo = lo
+        self.page_ofs = []
+        self.packed_rom = bytearray()
+        for p in range(lo, hi, 64):
+            if any(x in data_b for x in range(p, p + 64)):
+                self.page_ofs.append(len(self.packed_rom))
+                for x in range(p, p + 64):
+                    self.packed_rom.append(self.mem.b(x))
+            else:
+                self.page_ofs.append(0)
+        assert len(self.packed_rom) < 32768, f'{self.which} packed ROM too big: {len(self.packed_rom)}'
+
+    def _rom_packed_ofs(self, addr):
+        idx = (addr - self.rom_lo) >> 6
+        return self.page_ofs[idx] + (addr & 63)
 
     def lbl(self, addr):
         return f'{self.pfx}_{addr:04X}'
@@ -450,8 +481,9 @@ class Transcoder:
         if kind == 'ext':
             if val < 0x3C00:
                 return f'${val:04X}(a4)'
-            if val >= 0x8000:
-                return f'-${0x10000 - val:04X}(a5)'
+            if val >= self.rom_lo:
+                pofs = self._rom_packed_ofs(val)
+                return f'${pofs:04X}(a5)'
             if val >= 0x4000:
                 return f'${val:04X}(a6)'
             return None
@@ -570,7 +602,7 @@ class Transcoder:
         if is_write:
             self.emit('\tlea\t(a4,d2.w),a0')
             return
-        self.emit('\tjsr\t_oscar_rd_a0')
+        self.emit(f'\tjsr\t_oscar_rd_a0_{self.pfx}')
 
     def _ea_for_lea(self, kind, val):
         """Compute 16-bit virtual address into d2.w (for LEAX/LEAY/LEAU) without clobbering X."""
@@ -1386,7 +1418,8 @@ class Transcoder:
                     '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
                     '_oscar_last_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
                     '_oscar_set_bank', '_oscar_sub_phase1', '_oscar_sub_phase2',
-                    '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook', '_oscar_rd_a0'):
+                    '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
+                    f'_oscar_rd_a0_{self.pfx}'):
             self.emit(f'\txref\t{ext}')
 
         # Emit export aliases
@@ -1427,23 +1460,36 @@ class Transcoder:
                 else:
                     self.emit('\tdc.l\t0')
 
-        # Emit raw ROM data image (for ROM table reads)
+        # Emit 64-byte paged ROM data image + page offset table (strips dead 6809 opcodes!)
         self.emit('\n\tsection\tdata,data')
         self.emit('\tcnop\t0,4')
         if self.which == 'main':
             self.emit('\txdef\t_oscar_main_rom')
+            self.emit('\txdef\t_oscar_main_ptab')
             self.emit('_oscar_main_rom:')
-            self._emit_bytes(0x8000, 0x10000)
+            self._emit_packed_bytes(self.packed_rom)
+            self.emit('\tcnop\t0,2')
+            self.emit('_oscar_main_ptab:')
+            self._emit_words(self.page_ofs)
         else:
             self.emit('\txdef\t_oscar_sub_rom')
+            self.emit('\txdef\t_oscar_sub_ptab')
             self.emit('_oscar_sub_rom:')
-            self._emit_bytes(0x4000, 0x10000)
+            self._emit_packed_bytes(self.packed_rom)
+            self.emit('\tcnop\t0,2')
+            self.emit('_oscar_sub_ptab:')
+            self._emit_words(self.page_ofs)
         return '\n'.join(self.out) + '\n'
 
-    def _emit_bytes(self, lo, hi):
-        for a in range(lo, hi, 16):
-            chunk = ','.join(f'${self.mem.b(x):02X}' for x in range(a, min(a + 16, hi)))
+    def _emit_packed_bytes(self, buf):
+        for i in range(0, len(buf), 16):
+            chunk = ','.join(f'${b:02X}' for b in buf[i:i + 16])
             self.emit(f'\tdc.b\t{chunk}')
+
+    def _emit_words(self, words):
+        for i in range(0, len(words), 16):
+            chunk = ','.join(f'${w:04X}' for w in words[i:i + 16])
+            self.emit(f'\tdc.w\t{chunk}')
 
 
 def emit_banks(romdir, outpath):
@@ -1472,7 +1518,8 @@ def main():
         asm = tc.generate()
         p = os.path.join(outdir, f'game_{which}.s')
         open(p, 'w').write(asm)
-        print(f'wrote {p}: {len(tc.code)} 6809 insns, {len(tc.jtabs)} jump tables, {len(tc.out)} asm lines')
+        print(f'wrote {p}: {len(tc.code)} 6809 insns, {len(tc.jtabs)} jump tables, '
+              f'{len(tc.packed_rom)}B paged ROM + {len(tc.page_ofs)*2}B ptab, {len(tc.out)} asm lines')
     bp = os.path.join(outdir, 'game_banks.s')
     emit_banks(romdir, bp)
     print(f'wrote {bp}: 65536 bytes')

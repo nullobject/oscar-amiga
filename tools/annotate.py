@@ -93,7 +93,8 @@ def analyse(romdir, which, spaces, cov):
             extra |= {t & 0xFFFF for t in ts if mine(t) and mem.has(t & 0xFFFF)}
         for k, pcs in c['rom'].items():
             if mine(k): readers[k & 0xFFFF] = {p & 0xFFFF for p in pcs}
-    mem2, code, xref, subs, tables = A.run(romdir, which, sorted(extra | dyn_exec))
+    tab_counts = {s.addr: s.count for s in syms.values() if s.kind == 'ptrs' and s.count and mem.has(s.addr)}
+    mem2, code, xref, subs, tables = A.run(romdir, which, sorted(extra | dyn_exec), tab_counts=tab_counts)
     if readers:
         # Loops that sweep across code (ROM checksum, RAM copies) prove nothing about what is data.
         cov_bytes = set()
@@ -105,7 +106,7 @@ def analyse(romdir, which, spaces, cov):
     deny = set(readers)
     for s in syms.values():
         if s.kind: deny.update(range(s.addr, s.addr + unit(s) * (s.count or 1)))
-    mem2, code, xref, subs, tables = A.run(romdir, which, sorted(extra | dyn_exec), deny=deny)
+    mem2, code, xref, subs, tables = A.run(romdir, which, sorted(extra | dyn_exec), deny=deny, tab_counts=tab_counts)
     subs |= {s.addr for s in syms.values() if s.kind is None and s.addr in code}
     return dict(mem=mem, code=code, xref=xref, subs=subs, tables=tables, syms=syms, readers=readers,
                 dyn_exec=dyn_exec, ram=spaces.get('sram' if which == 'sub' else 'ram', {}),

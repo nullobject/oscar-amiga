@@ -1,0 +1,350 @@
+; Runtime support for transcoded 6809->68000 Psycho-Nics Oscar game logic.
+;
+; Shared 6809 register convention:
+;   d0.b = A, d1.b = B, d3.w = X, d4.w = Y, d5.w = U
+;   d2, d6, d7 = scratch
+;   a3 = 6809 S data stack pointer (inside _oscar_ram)
+;   a4 = _oscar_ram ($0000-$3FFF)
+;   a5 = active ROM high base ($8000-$FFFF via signed d16(a5))
+;   a6 = active ROM low base  ($4000-$7FFF via signed d16(a6))
+
+        section code,code
+
+        xdef    _oscar_rd_a0
+        xdef    _oscar_daa
+        xdef    _oscar_sprite_dma
+        xdef    _oscar_set_bank
+        xdef    _oscar_sub_phase1
+        xdef    _oscar_sub_phase2
+        xdef    _oscar_sub_command
+        xdef    _oscar_main_irq
+        xdef    _oscar_vblank_hook
+        xdef    _oscar_sub_boot
+        xdef    _oscar_run_frame
+        xdef    _oscar_init_1p
+        xdef    _oscar_stage_vars_init_c
+        xdef    _oscar_apply_bank
+
+        xref    _oscar_main_rom
+        xref    _oscar_sub_rom
+        xref    _oscar_m_clear_all
+        xref    _oscar_m_game_init
+        xref    _oscar_m_stage_vars_init
+        xref    _oscar_m_timer_tick
+        xref    _oscar_m_frame
+        xref    _oscar_m_irq_handler
+        xref    _oscar_s_boot_copy
+        xref    _oscar_s_phase1
+        xref    _oscar_s_phase2
+        xref    _oscar_s_irq_command
+
+; ------------------------------------------------------------------
+; Resolve 16-bit 6809 virtual address in d2.w -> 32-bit pointer in a0.
+; Preserves X flag and all registers except a0.
+; ------------------------------------------------------------------
+_oscar_rd_a0:
+        tst.w   d2
+        bmi.s   .hi
+        cmp.w   #$4000,d2
+        bge.s   .lo
+        lea     (a4,d2.w),a0
+        rts
+.hi:
+        lea     (a5,d2.w),a0
+        rts
+.lo:
+        lea     (a6,d2.w),a0
+        rts
+
+; ------------------------------------------------------------------
+; Exact 6809 DAA on d0.b.
+; Incoming 6809 C is in 68000 X flag; incoming H is in _oscar_h ($10 or 0).
+; Sets N, Z, V=0, C, X identically to tools/m6809.py.
+; ------------------------------------------------------------------
+_oscar_daa:
+        move.l  d3,-(sp)
+        moveq   #0,d7
+        roxl.b  #1,d7                   ; d7 = incoming C (0 or 1)
+        moveq   #0,d3                   ; d3 = cf (correction factor)
+        move.b  d0,d2
+        andi.b  #$0F,d2                 ; d2 = lsn
+        move.b  d0,d6
+        lsr.b   #4,d6                   ; d6 = msn
+        cmpi.b  #9,d2
+        bhi.s   .add06
+        tst.b   _oscar_h
+        beq.s   .chk_hi
+.add06:
+        ori.b   #$06,d3
+.chk_hi:
+        cmpi.b  #9,d6
+        bhi.s   .add60
+        tst.b   d7
+        bne.s   .add60
+        cmpi.b  #8,d6
+        bls.s   .do_add
+        cmpi.b  #9,d2
+        bls.s   .do_add
+.add60:
+        ori.b   #$60,d3
+.do_add:
+        add.b   d3,d0                   ; r = a + cf; C=1 if > $FF
+        scs     d2
+        andi.b  #1,d2
+        or.b    d2,d7                   ; d7 = final C (0 or 1)
+        clr.b   _oscar_h
+        move.l  (sp)+,d3
+        tst.b   d0                      ; sets N, Z, V=0, C=0
+        tst.b   d7
+        beq.s   .clr_cx
+        tst.b   d0                      ; restore N, Z, V=0
+        ori     #$11,ccr                ; C=1, X=1
+        rts
+.clr_cx:
+        tst.b   d0                      ; restore N, Z, V=0
+        andi    #$EE,ccr                ; C=0, X=0
+        rts
+
+; ------------------------------------------------------------------
+; SPRITE_DMA ($3C80): copy $3000-$37FF (2KB) -> _oscar_sprbuf.
+; Skipped if _oscar_skip_sprdma != 0 (tick 1 of a 25fps pair).
+; Preserves all 6809 registers and CCR.
+; ------------------------------------------------------------------
+_oscar_sprite_dma:
+        move.w  sr,-(sp)
+        tst.b   _oscar_skip_sprdma
+        bne.s   .sd_done
+        movem.l d2/a0-a1,-(sp)
+        lea     $3000(a4),a0
+        lea     _oscar_sprbuf,a1
+        move.w  #512-1,d2
+.cpy:   move.l  (a0)+,(a1)+
+        dbra    d2,.cpy
+        movem.l (sp)+,d2/a0-a1
+.sd_done:
+        move.w  (sp)+,ccr
+        rts
+
+; ------------------------------------------------------------------
+; BANK ($3D00): set active 16KB ed09 bank from d2.b (bits 0-1).
+; If _oscar_stage_bank != 0, points directly to that 16KB stage bank.
+; Otherwise indexes into _oscar_bank_table (64KB full ed09).
+; ------------------------------------------------------------------
+_oscar_set_bank:
+        move.w  sr,-(sp)
+        andi.w  #3,d2
+        move.b  d2,_oscar_bank
+        move.l  _oscar_stage_bank,a6
+        cmpa.w  #0,a6
+        bne.s   .sb_have
+        lsl.w   #7,d2
+        lsl.w   #7,d2
+        and.l   #$FFFF,d2
+        move.l  _oscar_bank_all,a6
+        add.l   d2,a6
+.sb_have:
+        suba.w  #$4000,a6               ; so $4000(a6) = bank[0]
+        move.w  (sp)+,ccr
+        rts
+
+; Helper: reload main's a5/a6 from _oscar_bank
+_load_main_bases:
+        lea     _oscar_main_rom,a5
+        adda.l  #$8000,a5               ; so -$8000(a5) = main_rom[0]
+        move.l  _oscar_stage_bank,a6
+        cmpa.w  #0,a6
+        bne.s   .lm_have
+        moveq   #0,d2
+        move.b  _oscar_bank,d2
+        lsl.w   #7,d2
+        lsl.w   #7,d2
+        and.l   #$FFFF,d2
+        move.l  _oscar_bank_all,a6
+        add.l   d2,a6
+.lm_have:
+        suba.w  #$4000,a6
+        rts
+
+; Helper: load sub's a5/a6/a3/d5
+_load_sub_bases:
+        lea     _oscar_sub_rom,a5
+        adda.l  #$C000,a5               ; sub_rom[$4000..$BFFF] = $8000..$FFFF
+        lea     _oscar_sub_rom,a6
+        suba.w  #$4000,a6               ; sub_rom[$0000..$3FFF] = $4000..$7FFF
+        lea     $0FFF(a4),a3            ; sub S stack
+        move.w  #$0F7F,d5               ; sub U frame
+        rts
+
+; ------------------------------------------------------------------
+; Sub CPU synchronous invocations from main CPU
+; ------------------------------------------------------------------
+_oscar_sub_phase1:
+        move.w  sr,-(sp)
+        movem.l d0-d7/a0-a3/a5-a6,-(sp)
+        tst.w   _oscar_idle_sub_override
+        bmi.s   .sp1_no_ov
+        move.b  _oscar_idle_sub_override+1,$1D(a4)
+.sp1_no_ov:
+        bsr.s   _load_sub_bases
+        jsr     _oscar_s_phase1
+        movem.l (sp)+,d0-d7/a0-a3/a5-a6
+        move.w  (sp)+,ccr
+        rts
+
+_oscar_sub_phase2:
+        move.w  sr,-(sp)
+        movem.l d0-d7/a0-a3/a5-a6,-(sp)
+        bsr.s   _load_sub_bases
+        jsr     _oscar_s_phase2
+        movem.l (sp)+,d0-d7/a0-a3/a5-a6
+        move.w  (sp)+,ccr
+        rts
+
+_oscar_sub_command:
+        move.w  sr,-(sp)
+        movem.l d0-d7/a0-a3/a5-a6,-(sp)
+        bsr.s   _load_sub_bases
+        move.b  $11(a4),d0              ; A = sub_cmd (expected by irq_command!)
+        jsr     _oscar_s_irq_command
+        movem.l (sp)+,d0-d7/a0-a3/a5-a6
+        move.w  (sp)+,ccr
+        rts
+
+; ------------------------------------------------------------------
+; Main IRQ invoked from sub CPU ($3E82: sound_latch or score_add!)
+; ------------------------------------------------------------------
+_oscar_main_irq:
+        move.w  sr,-(sp)
+        movem.l d0-d7/a0-a3/a5-a6,-(sp)
+        bsr     _load_main_bases
+        lea     $0EBF(a4),a3            ; scratch S inside main's stack area
+        move.w  #$0E7F,d5
+        jsr     _oscar_m_irq_handler
+        movem.l (sp)+,d0-d7/a0-a3/a5-a6
+        move.w  (sp)+,ccr
+        rts
+
+; ------------------------------------------------------------------
+; Hook at vblank_wait ($EE28): syncs idle_count when _oscar_idle_override >= 0.
+; ------------------------------------------------------------------
+_oscar_vblank_hook:
+        move.w  sr,-(sp)
+        tst.w   _oscar_idle_override
+        bmi.s   .vh_done
+        move.b  _oscar_idle_override+1,$1D(a4)
+.vh_done:
+        move.w  (sp)+,ccr
+        rts
+
+; ------------------------------------------------------------------
+; C-callable entry points (standard Amiga C ABI: preserve d2-d7/a2-a6)
+; ------------------------------------------------------------------
+_oscar_sub_boot:
+        movem.l d2-d7/a2-a6,-(sp)
+        lea     _oscar_ram,a4
+        bsr     _load_sub_bases
+        jsr     _oscar_s_boot_copy
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+_oscar_apply_bank:
+        movem.l d2-d7/a2-a6,-(sp)
+        bsr     _load_main_bases
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+; Run one gameplay tick: timer_tick + frame (main + sub in lockstep)
+_oscar_run_frame:
+        movem.l d2-d7/a2-a6,-(sp)
+        lea     _oscar_ram,a4
+        bsr     _load_main_bases
+        lea     $0EFF(a4),a3
+        move.w  #$0E7F,d5
+        jsr     _oscar_m_timer_tick
+        jsr     _oscar_m_frame
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+; Initialize a 1-player Stage 1 game from scratch (sub boot + clear_all + game_init + stage_vars_init)
+_oscar_init_1p:
+        movem.l d2-d7/a2-a6,-(sp)
+        lea     _oscar_ram,a4
+        ; clear 16KB virtual RAM
+        move.l  a4,a0
+        move.w  #4096-1,d2
+.clr:   clr.l   (a0)+
+        dbra    d2,.clr
+        ; sub boot copies stage_records, demo_script, shared_tables into shared RAM
+        bsr     _load_sub_bases
+        jsr     _oscar_s_boot_copy
+        ; main boot setup
+        clr.b   _oscar_bank
+        bsr     _load_main_bases
+        lea     $0EFF(a4),a3
+        move.w  #$0E7F,d5
+        jsr     _oscar_m_clear_all
+        move.b  #$80,$15(a4)            ; game_mode = playing 1P
+        jsr     _oscar_m_game_init
+        jsr     _oscar_m_stage_vars_init
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+_oscar_stage_vars_init_c:
+        movem.l d2-d7/a2-a6,-(sp)
+        lea     _oscar_ram,a4
+        bsr     _load_main_bases
+        lea     $0EFF(a4),a3
+        move.w  #$0E7F,d5
+        jsr     _oscar_m_stage_vars_init
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+; ------------------------------------------------------------------
+; Virtual RAM & I/O state
+; ------------------------------------------------------------------
+        section bss,bss
+        cnop    0,4
+        xdef    _oscar_ram
+        xdef    _oscar_sprbuf
+_oscar_ram:
+        ds.b    16384                   ; $0000-$3FFF
+_oscar_sprbuf:
+        ds.b    2048                    ; latched $3000-$37FF
+
+        section data,data
+        cnop    0,4
+        xdef    _oscar_in0
+        xdef    _oscar_in1
+        xdef    _oscar_in2
+        xdef    _oscar_vblank
+        xdef    _oscar_dsw0
+        xdef    _oscar_dsw1
+        xdef    _oscar_ctrl
+        xdef    _oscar_scroll_x
+        xdef    _oscar_scroll_y
+        xdef    _oscar_last_sound
+        xdef    _oscar_bank
+        xdef    _oscar_h
+        xdef    _oscar_idle_override
+        xdef    _oscar_idle_sub_override
+        xdef    _oscar_skip_sprdma
+        xdef    _oscar_stage_bank
+        xdef    _oscar_bank_all
+
+_oscar_in0:               dc.b    $FF
+_oscar_in1:               dc.b    $FF
+_oscar_in2:               dc.b    $7F
+_oscar_vblank:            dc.b    $00
+_oscar_dsw0:              dc.b    $7F
+_oscar_dsw1:              dc.b    $BF
+_oscar_last_sound:        dc.b    $00
+_oscar_bank:              dc.b    $00
+_oscar_h:                 dc.b    $00
+_oscar_skip_sprdma:       dc.b    $00
+_oscar_ctrl:              dc.b    0,0,0,0
+_oscar_scroll_x:          dc.w    0
+_oscar_scroll_y:          dc.w    0
+_oscar_idle_override:     dc.w    -1
+_oscar_idle_sub_override: dc.w    -1
+_oscar_stage_bank:        dc.l    0
+_oscar_bank_all:          dc.l    0

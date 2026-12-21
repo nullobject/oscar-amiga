@@ -27,6 +27,8 @@ struct Stage {
   const uint16_t *front_tab;     // per front id: its tile
   const struct BobDef *bobs_tab;
   const uint16_t *pal;           // 32 colours
+  const uint16_t *spr_lut;       // optional (v3): live MXC06 code -> bob lookup table
+  const uint8_t *rom_bank;       // optional (v3): 16KB active stage ed09 bank
   uint8_t *tile_bank;            // chip RAM: the tiles, planes interleaved
   uint8_t *front_bank;           // chip RAM: per front id, its mask laid out as a tile
   uint8_t *bobs_bank;            // chip RAM: per bob, image then mask (interleaved planes)

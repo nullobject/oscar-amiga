@@ -39,11 +39,13 @@ loops, which sweep across code) is never a jump table target, and neither is a
 byte the symbol file calls data. `annotate.py --report` counts bytes that are
 both decoded as code and read as data; it is 0 for both programs.
 
-Still open: one bad decode in the sub program (DC4F), in an enemy routine no
-traced run reached. Half of main's instructions and 35% of sub's have been
-executed. The stage-skipping runs pass through all eight stages but the autopilot
-does not get far into each, so most enemy types beyond stage 1 are only reached
-statically.
+All 69 indirect `JMP`/`JSR` dispatch tables across both programs are now
+resolved with exact counts in `oscar.sym`, and there are 0 bad decodes and 0
+code/data overlaps in both `main` and `sub`. About half of `main`'s
+instructions and 31% of `sub`'s have been executed dynamically. The
+stage-skipping runs pass through all eight stages, though the autopilot does
+not get far into each, so most enemy types beyond stage 1 are reached
+statically through their jump tables.
 
 ## The machine, as far as it is labelled
 

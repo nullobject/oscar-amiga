@@ -4,13 +4,12 @@
 # DEFS=-DBENCH: play the recording once, write build/result.txt and exit.
 # DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/).
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
-# DEFS=-DSAVE_RESTORE: no third buffer, so it fits 512K of chip RAM
-#   (try it with FSUAE_ARGS="--chip_memory=512 --slow_memory=512").
+# DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
 CONFIG = +kick13
 EXE = build/oscar
 SRC = src/main.c src/scene.c src/blit.c
-OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/assets.o
-ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/bobs.bank build/bobs.tab build/replay.bin build/replay.h
+OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/assets.o
+ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/stage.front build/front.tab build/front.bank build/bobs.bank build/bobs.tab build/replay.bin build/replay.h
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
 
@@ -37,6 +36,10 @@ $(EXE): $(OBJ)
 
 build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/defs.stamp
 	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+
+# -DNOBLIT in DEFS also reaches the assembly.
+build/bobs.o: src/bobs.s build/stage.h build/defs.stamp
+	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) -o $@ $<
 
 build/assets.o: src/assets.s $(ASSETS)
 	vasmm68k_mot -quiet -Fhunk -o $@ $<

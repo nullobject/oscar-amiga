@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Record real gameplay from the arcade code and convert its sprites into Amiga bobs.
 
-usage: convert_sprites.py <romdir> <play.state> <nframes> <outdir> [skip]   (needs <outdir>/stage.pal, ref_map.png)
+usage: convert_sprites.py <romdir> <play.state> <nframes> <outdir> [skip]   (needs <outdir>/stage.pal, ref_map.png, ref_front.png)
 
-Each arcade sprite entry (w x h cells of 16x16) becomes one bob, split into pieces at most
-32px wide; pieces with no pixels are dropped and the rest are trimmed to the bounding
+Each arcade sprite entry (w x h cells of 16x16) becomes one bob (two entries side by side
+are joined), split into pieces at most 32px wide; pieces with no pixels are dropped and the rest are trimmed to the bounding
 box of their pixels. Bobs are unique by image after remapping to the Amiga palette.
 
   bobs.bank    chip data: per bob, image then mask; planes interleaved, w words per plane row
@@ -46,6 +46,7 @@ for i in range(SKIP + nframes):
     pal = np.frombuffer(bytes(m.ram[0x3800:0x3A00]), '>u2').astype(np.int32) & 0xFFF
     spr = np.frombuffer(m.sprbuf, '>u2')
     items = []
+    ents = []                                           # this frame's sprites: (left, top, image), in draw order
     offs = 0
     while offs < 0x400:
         d0 = int(spr[offs]); d2 = int(spr[offs + 2])
@@ -74,6 +75,23 @@ for i in range(SKIP + nframes):
         left, top = x0 - 16 * (w - 1), y0 - 16 * (h - 1)
         lut = np.array([0] + [nearest(int(pal[colour * 16 + p])) for p in range(1, 16)], np.uint8)
         img = lut[img]
+        ents.append((left, top, img))
+    # The arcade builds wider objects from 16px-wide sprites side by side. Two
+    # consecutive ones that abut exactly become one bob: half the per-bob work
+    # and one shift word between them, not two. (Consecutive, so the draw order
+    # against everything else is unchanged.)
+    merged = []
+    for left, top, img in ents:
+        if merged:
+            pl, pt, pi = merged[-1]
+            if pt == top and pi.shape[0] == img.shape[0] and pi.shape[1] + img.shape[1] <= 32:
+                if left == pl + pi.shape[1]:
+                    merged[-1] = (pl, pt, np.concatenate([pi, img], axis=1)); continue
+                if pl == left + img.shape[1]:
+                    merged[-1] = (left, pt, np.concatenate([img, pi], axis=1)); continue
+        merged.append((left, top, img))
+    for left, top, img in merged:
+        w = img.shape[1] // 16
         for cx in range(0, w, 2):                       # pieces at most 2 cells (32px) wide
             piece = img[:, cx * 16:(cx + 2) * 16]
             if not piece.any(): continue
@@ -113,10 +131,7 @@ for cx, cy, items in frames:
 open(os.path.join(outdir, 'bobs.bank'), 'wb').write(bank)
 open(os.path.join(outdir, 'bobs.tab'), 'wb').write(tab)
 open(os.path.join(outdir, 'replay.bin'), 'wb').write(rep)
-# Most background a frame can need saved (each bob one word wider for its shift), rounded up.
-save = max(sum((bobs[b].shape[1] // 16 + 1) * 2 * bobs[b].shape[0] * BPP for _, _, b in it) for _, _, it in frames)
-save = (save + 1023) & ~1023
-open(os.path.join(outdir, 'replay.h'), 'w').write('#define NUM_BOBS %d\n#define REPLAY_FRAMES %d\n#define MAX_SAVE_BYTES %d\n' % (len(bobs), len(frames), save))
+open(os.path.join(outdir, 'replay.h'), 'w').write('#define NUM_BOBS %d\n#define REPLAY_FRAMES %d\n' % (len(bobs), len(frames)))
 
 cells = [sum(bobs[b].size // 256 for _, _, b in it) for _, _, it in frames]
 cnt = [len(it) for _, _, it in frames]
@@ -126,6 +141,7 @@ print('bobs/frame avg %.1f max %d; 16x16 cells/frame avg %.1f p95 %d max %d (fra
       (np.mean(cnt), max(cnt), np.mean(cells), sorted(cells)[int(len(cells) * .95)], max(cells), busiest))
 print('camera x %d..%d y %d..%d' % (min(f[0] for f in frames), max(f[0] for f in frames), min(f[1] for f in frames), max(f[1] for f in frames)))
 ref_map = np.array(Image.open(os.path.join(outdir, 'ref_map.png')).convert('RGB'))
+ref_front = np.array(Image.open(os.path.join(outdir, 'ref_front.png'))) > 0   # tile pixels drawn over sprites
 rgb8 = amiga_rgb.astype(np.uint8)
 def composite(n):
     cx, cy, items = frames[n]
@@ -137,6 +153,7 @@ def composite(n):
         view = canvas[y0:y0 + part.shape[0], x0:x0 + part.shape[1]]
         part = part[:view.shape[0], :view.shape[1]]
         view[part > 0] = rgb8[part[part > 0]]
+    canvas[:512, :2048][ref_front] = ref_map[ref_front]
     return canvas[cy:cy + 240, cx:cx + 256]
 # The 25 fps display shows every second recorded frame (the odd ones); all of
 # them are written to refs/ so a live screenshot can be matched to one.
@@ -148,5 +165,4 @@ for n in picks:
     cx, cy, items = frames[n]
     Image.fromarray(composite(n)).save(os.path.join(outdir, 'ref_frame_%d.png' % n))
     print('reference frame %d: camera (%d,%d), %d bobs, %d cells' % (n, cx, cy, len(items), cells[n]))
-print('saved-background area: %d bytes per buffer' % save)
 json.dump(dict(picks=picks, cams=[frames[n][:2] for n in picks], cells=cells), open(os.path.join(outdir, 'replay.json'), 'w'))

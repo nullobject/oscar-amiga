@@ -7,6 +7,8 @@ Outputs (all big-endian):
   stage.pal   32 x uint16 Amiga colours (index 0 reserved black for the border and bob
               transparency; entries past the colour count are zero)
   stage.map   width x height uint16 tile ids, row-major (id 0 = blank)
+  stage.front LEVEL_W x LEVEL_H uint16 front ids (0 = nothing drawn over sprites)
+  front.tab   per front id: uint16 tile id;  front.bank  per front id: its mask, as a tile
   stage.bank  tiles, 4 or 5 planes interleaved, one word per plane row
   stage.inc   asm equates;  ref_map.png  the map rendered with the Amiga palette
 """
@@ -65,6 +67,12 @@ for s in range(8):
 tiles = [np.zeros((16, 16), np.uint8)]
 index = {tiles[0].tobytes(): 0}
 ids = np.zeros((H, W), np.uint16)
+# Front tiles: in a map cell with bit 15 set, the tile's pens 8-15 are drawn over
+# the sprites. One entry per distinct (Amiga tile, mask) pair; id 0 = nothing in front.
+fronts = [(0, np.zeros((16, 16), bool))]
+findex = {}
+fids = np.zeros((H, W), np.uint16)
+flagged = 0
 for r in range(H):
     for c in range(W):
         w = int(words[r, c])
@@ -73,6 +81,14 @@ for r in range(H):
         if k not in index:
             index[k] = len(tiles); tiles.append(img)
         ids[r, c] = index[k]
+        if w & 0x8000:
+            flagged += 1
+            fm = m.tiles[(w & 0xFFF) % 2048] >= 8
+            if fm.any():
+                fk = (index[k], fm.tobytes())
+                if fk not in findex:
+                    findex[fk] = len(fronts); fronts.append((index[k], fm))
+                fids[r, c] = findex[fk]
 
 bank = bytearray()
 for t in tiles:
@@ -82,12 +98,28 @@ for t in tiles:
             for x in range(16): wv = (wv << 1) | ((int(t[y, x]) >> p) & 1)
             bank += struct.pack('>H', wv)
 
+fbank = bytearray(); ftab = bytearray()
+for tid, fm in fronts:
+    ftab += struct.pack('>H', tid)
+    for y in range(16):
+        wv = 0
+        for x in range(16): wv = (wv << 1) | int(fm[y, x])
+        fbank += struct.pack('>H', wv) * BPP          # the mask once per plane row
 os.makedirs(outdir, exist_ok=True)
+open(os.path.join(outdir, 'stage.front'), 'wb').write(fids.astype('>u2').tobytes())
+open(os.path.join(outdir, 'front.tab'), 'wb').write(ftab)
+open(os.path.join(outdir, 'front.bank'), 'wb').write(fbank)
+fref = np.zeros((H * 16, W * 16), np.uint8)
+for r in range(H):
+    for c in range(W): fref[r * 16:r * 16 + 16, c * 16:c * 16 + 16] = fronts[fids[r, c]][1] * 255
+Image.fromarray(fref, 'L').save(os.path.join(outdir, 'ref_front.png'))
+print('front tiles: %d of %d map cells flagged, %d with pixels in front, %d distinct masks (%d bytes chip)' %
+      (flagged, W * H, int((fids > 0).sum()), len(fronts) - 1, len(fbank)))
 open(os.path.join(outdir, 'stage.pal'), 'wb').write(struct.pack('>32H', *amiga))
 open(os.path.join(outdir, 'stage.map'), 'wb').write(ids.astype('>u2').tobytes())
 open(os.path.join(outdir, 'stage.bank'), 'wb').write(bank)
-open(os.path.join(outdir, 'stage.inc'), 'w').write('LEVEL_W equ %d\nLEVEL_H equ %d\nNUM_TILES equ %d\nNB_BPP equ %d\n' % (W, H, len(tiles), BPP))
-open(os.path.join(outdir, 'stage.h'), 'w').write('#define LEVEL_W %d\n#define LEVEL_H %d\n#define NUM_TILES %d\n#define NB_BPP %d\n' % (W, H, len(tiles), BPP))
+open(os.path.join(outdir, 'stage.inc'), 'w').write('LEVEL_W equ %d\nLEVEL_H equ %d\nNUM_TILES equ %d\nNB_BPP equ %d\nNUM_FRONT equ %d\n' % (W, H, len(tiles), BPP, len(fronts)))
+open(os.path.join(outdir, 'stage.h'), 'w').write('#define LEVEL_W %d\n#define LEVEL_H %d\n#define NUM_TILES %d\n#define NB_BPP %d\n#define NUM_FRONT %d\n' % (W, H, len(tiles), BPP, len(fronts)))
 ref = np.zeros((H * 16, W * 16), np.uint8)
 for r in range(H):
     for c in range(W): ref[r * 16:r * 16 + 16, c * 16:c * 16 + 16] = tiles[ids[r, c]]

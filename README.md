@@ -12,8 +12,7 @@ set, unzipped, in `roms/`.
 An Amiga with the OCS/ECS chipset and **1MB of chip RAM**: A500 Plus, A600, or a
 late A500 whose trapdoor expansion is switched to chip RAM. The display is 32
 colours, double-buffered and drawn at 25 fps with the game logic meant to run
-twice per picture. A 512K chip + 512K slow machine can run the prototype
-(`make DEFS=-DSAVE_RESTORE`) but has almost no chip RAM left over.
+twice per picture.
 
 ## Layout
 
@@ -25,9 +24,10 @@ twice per picture. A 512K chip + 512K slow machine can run the prototype
     and autopilot runs, per-frame statistics, CPU load, per-stage palettes,
     full-level map renders, 32-colour test
 - `amiga/` — the OCS prototype (vbcc `+kick13`, NDK 1.3, fs-uae)
-  - `src/` — 256x240, 4- or 5-bitplane scrolling playfield with blitter sprites,
-    double-buffered and drawn at 25 fps (each picture stands for two game
-    frames). `blit.c/.h` come from the eloquent-inmates engine.
+  - `src/` — 256x240, 4- or 5-bitplane scrolling playfield with blitter sprites
+    and the tiles that cover them, double-buffered and drawn at 25 fps (each
+    picture stands for two game frames). The per-sprite work is 68000 assembly
+    (`bobs.s`). `blit.c/.h` come from the eloquent-inmates engine.
   - `tools/convert_stage.py`, `tools/convert_sprites.py` — build the Amiga
     assets from the ROMs and from a recording of real gameplay
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — check the

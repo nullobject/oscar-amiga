@@ -145,10 +145,9 @@ int main(void) {
     uint32_t t0 = clock_tick();
     scene_begin((int16_t)f[0], (int16_t)f[1]);
     f += 3;
-    for (uint16_t i = count; i > 0; i--, f += 3) { // the arcade's draw order
-      bob_draw(f[2], (int16_t)f[0], (int16_t)f[1]);
-      clock_tick();
-    }
+    scene_bobs(f, count); // the arcade's draw order
+    f += count * 3;
+    scene_end();
     blit_wait();
     uint16_t work = (uint16_t)(clock_tick() - t0);
     logic_tick();
@@ -213,6 +212,7 @@ int main(void) {
             (unsigned)work_max, (unsigned)work_max_frame, (unsigned)scene_dropped);
     fprintf(out, "chip_free_before %lu chip_free_running %lu display_chip %lu\n", chip_before, chip_left,
             scene_chip_bytes());
+    fprintf(out, "front_blits %lu\n", scene_front_blits);
     fprintf(out, "hist32");
     for (short i = 0; i < BUCKETS; i++) fprintf(out, " %u", (unsigned)work_hist[i]);
     fprintf(out, "\n");

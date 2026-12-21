@@ -15,9 +15,9 @@
  * RAM beside the tiles and bobs.
  *
  * Bobs are one cookie-cut blit each, clipped to the window, and are erased by
- * putting back the background saved just before each was drawn. (Erasing from
- * a third, bob-free buffer would save that extra blit, but three buffers do not
- * fit in 512K either.) */
+ * putting back the background saved just before each was drawn. With
+ * -DCLEAN_BUFFER they are erased by copying from a third, bob-free buffer, which
+ * saves that extra blit per bob but needs more than 512K of chip RAM. */
 #include <clib/exec_protos.h>
 #include <exec/memory.h>
 #include <hardware/blit.h>
@@ -82,6 +82,9 @@ struct Buf {
 
 static struct Buf bufs[2];
 static uint8_t back; // index of the buffer being drawn (the other is on screen)
+#if defined(CLEAN_BUFFER)
+static struct Buf clean; // the same tile columns, never any bobs
+#endif
 static uint8_t *bob_img[NUM_BOBS], *bob_msk[NUM_BOBS];
 static int16_t view_col, view_y; // first fetched column and top line of the frame being drawn
 static uint16_t view_fine;
@@ -130,11 +133,16 @@ static void set_window(struct Buf *b, int16_t lo) {
 
 static bool buf_alloc(struct Buf *b) {
   b->base = AllocMem(BUF_BYTES, MEMF_CHIP | MEMF_CLEAR);
-  b->save = AllocMem(SAVE_BYTES, MEMF_CHIP);
-  b->save_top = b->save;
   b->lo = NO_COLUMNS;
   b->count = 0;
+#if defined(CLEAN_BUFFER)
+  b->save = NULL;
+  return b->base != NULL;
+#else
+  b->save = AllocMem(SAVE_BYTES, MEMF_CHIP);
+  b->save_top = b->save;
   return b->base && b->save;
+#endif
 }
 
 static void buf_free(struct Buf *b) {
@@ -149,15 +157,27 @@ bool scene_init(void) {
     bob_msk[i] = bob_img[i] + (uint32_t)bobs_tab[i].h * bobs_tab[i].w * (NB_BPP * 2);
   }
   bool ok = buf_alloc(&bufs[0]);
+#if defined(CLEAN_BUFFER)
+  ok = buf_alloc(&clean) && ok;
+#endif
   return buf_alloc(&bufs[1]) && ok;
 }
 
 void scene_cleanup(void) {
   buf_free(&bufs[0]);
   buf_free(&bufs[1]);
+#if defined(CLEAN_BUFFER)
+  buf_free(&clean);
+#endif
 }
 
-uint32_t scene_chip_bytes(void) { return (BUF_BYTES + SAVE_BYTES) * 2; }
+uint32_t scene_chip_bytes(void) {
+#if defined(CLEAN_BUFFER)
+  return BUF_BYTES * 3;
+#else
+  return (BUF_BYTES + SAVE_BYTES) * 2;
+#endif
+}
 
 /* Removes the bobs drawn into @p b the last time it was the back buffer. */
 static void erase_bobs(struct Buf *b) {
@@ -167,13 +187,20 @@ static void erase_bobs(struct Buf *b) {
   custom.bltcon1 = 0;
   custom.bltafwm = 0xffff;
   custom.bltalwm = 0xffff;
+#if !defined(CLEAN_BUFFER)
   custom.bltamod = 0;
+#endif
   // Newest first: where bobs overlap, a later one's saved background holds the
   // earlier bob's pixels.
   for (uint16_t n = b->count; n > 0; n--) {
     r--;
     BLIT_WAIT_INLINE();
+#if defined(CLEAN_BUFFER)
+    custom.bltamod = r->dmod;
+    custom.bltapt = (APTR)(clean.base + (r->dst - b->base));
+#else
     custom.bltapt = (APTR)r->save;
+#endif
     custom.bltdmod = r->dmod;
     custom.bltdpt = (APTR)r->dst;
     custom.bltsize = r->size;
@@ -187,8 +214,14 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
   view_col = (int16_t)(((cam_x + 15) >> 4) - 1); // the fetch starts one word early
   view_y = cam_y;
   view_fine = (uint16_t)((16 - (cam_x & 15)) & 15);
+  int16_t lo = (int16_t)(view_col - DRAW_LEFT);
+#if defined(CLEAN_BUFFER)
+  // First, so the erase copies today's columns: wherever a column has changed
+  // under an old bob, the back buffer is about to get the same one.
+  set_window(&clean, lo);
+#endif
   erase_bobs(b);
-  set_window(b, (int16_t)(view_col - DRAW_LEFT));
+  set_window(b, lo);
 }
 
 /* Draws bob @p id with its top-left at world (@p wx, @p wy) into the back buffer. */
@@ -222,19 +255,27 @@ void bob_draw(uint16_t id, int16_t wx, int16_t wy) {
   uint16_t rows = (uint16_t)PLANE_ROWS(h);
   uint16_t size = (uint16_t)((rows << HSIZEBITS) | words);
   uint16_t dmod = (uint16_t)(BUF_STRIDE - (words << 1));
-  uint16_t bytes = (uint16_t)(rows * (uint16_t)(words << 1));
-  if (bf->count >= MAX_DRAWN || (uint32_t)(bf->save_top - bf->save) + bytes > SAVE_BYTES) {
+  if (bf->count >= MAX_DRAWN) {
     scene_dropped++;
     return;
   }
   uint8_t *dst = buf_addr(bf, y, (int16_t)(bf->lo + word));
-  struct Rect *r = &bf->rects[bf->count++];
-  r->dst = dst;
+  struct Rect *r = &bf->rects[bf->count];
+#if !defined(CLEAN_BUFFER)
+  uint16_t bytes = (uint16_t)(rows * (uint16_t)(words << 1));
+  if ((uint32_t)(bf->save_top - bf->save) + bytes > SAVE_BYTES) {
+    scene_dropped++;
+    return;
+  }
   r->save = bf->save_top;
+  bf->save_top += bytes;
+#endif
+  bf->count++;
+  r->dst = dst;
   r->dmod = dmod;
   r->size = size;
-  bf->save_top += bytes;
 
+#if !defined(CLEAN_BUFFER)
   // Save what is under the bob, then cut the bob in.
   BLIT_WAIT_INLINE();
   custom.bltcon0 = SRCA | DEST | A_TO_D;
@@ -246,6 +287,7 @@ void bob_draw(uint16_t id, int16_t wx, int16_t wy) {
   custom.bltapt = (APTR)dst;
   custom.bltdpt = (APTR)r->save;
   custom.bltsize = size;
+#endif
 
   uint16_t smod = (uint16_t)((w - words) << 1);
   BLIT_WAIT_INLINE();

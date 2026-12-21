@@ -10,7 +10,7 @@ shotdir="$(mktemp -d)"
 kick="${FSUAE_KICKSTART:-$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom}"
 SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --hard_drive_0=build --automatic_input_grab=0 \
   --fullscreen=0 --screenshots_output_dir="$shotdir" --keyboard_key_f11=action_screenshot \
-  --kickstart_file="$kick" >"$shotdir/fsuae.log" 2>&1 &
+  --kickstart_file="$kick" ${FSUAE_ARGS:-} >"$shotdir/fsuae.log" 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 sleep "$wait_s"

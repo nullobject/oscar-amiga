@@ -387,6 +387,7 @@ _oscar_sprbuf:
         xdef    _oscar_idle_sub_override
         xdef    _oscar_skip_sprdma
         xdef    _oscar_live_nocopy
+        xdef    _oscar_pal_dirty
         xdef    _oscar_stage_bank
         xdef    _oscar_bank_all
 
@@ -403,6 +404,7 @@ _oscar_bank:              dc.b    $00
 _oscar_h:                 dc.b    $00
 _oscar_skip_sprdma:       dc.b    $00
 _oscar_live_nocopy:       dc.b    $00
+_oscar_pal_dirty:         dc.b    $01
         cnop    0,2
 _oscar_ctrl:              dc.b    0,0,0,0
 _oscar_scroll_x:          dc.w    0

@@ -1,15 +1,19 @@
 ; Fast 68000 live MXC06 sprite_ram -> Amiga bob translator + live HUD sync.
 ;
-; Replaces C sprites.c to eliminate ~150 raster lines/picture of conversion and
-; HUD-scanning overhead on stock 7MHz A500.
-;
-; spr.lut v2 layout (built by amiga/tools/build_stage_sprites.py):
-;   0..4095:    uint16_t code_ofs[2048]   (entry index for 16x16 cell, or $FFFF)
-;   4096..6143: uint16_t tall_ofs[1024]   (entry index for h=2 16x32 tall bob, or $FFFF)
-;   6144..:     entries[], 4 bytes each:
+; spr.lut v3 layout (built by amiga/tools/build_stage_sprites.py):
+;   0..4095:    uint16_t code_ofs[2048]     (16x16 cell entry index, or $FFFF)
+;   4096..6143: uint16_t tall_ofs[1024]     (h=2 16x32 tall bob entry index, or $FFFF)
+;   6144..8191: uint16_t wide_ofs[1024]     (paired h=2 32x32 wide bob entry index, or $FFFF)
+;   8192..8195: uint32_t wide_ents_byte_ofs (offset from spr_lut to wide_entries[])
+;   8196..:     entries[], 4 bytes each:
 ;                 [0] key = bit7(last) | bit6(ty>>4) | (col<<2) | (fy<<1) | fx
 ;                 [1] tx_ty = (tx<<4) | (ty & 15)
 ;                 [2..3] uint16_t bob_id
+;   wide_ents_byte_ofs..: wide_entries[], 6 bytes each:
+;                 [0..1] uint16_t c1 (left half even code)
+;                 [2]    key = bit7(last) | bit6(ty>>4) | (col<<2) | (fy<<1) | fx
+;                 [3]    tx_ty = (tx<<4) | (ty & 15)
+;                 [4..5] uint16_t bob_id
 
 MAX_LIVE_BOBS   equ     128
 HUD_CELLS       equ     128
@@ -17,6 +21,7 @@ HUD_CELLS       equ     128
         xref    _hud_put
         xref    _hud_colours
         xref    _hud_colours_changed
+        xref    _oscar_pal_dirty
 
         xdef    _sprites_build_live
         xdef    _live_recs
@@ -37,14 +42,15 @@ _sprites_build_live:
         move.l  a0,d3
         beq.w   .ret_zero
 
-        ; a2 = code_ofs (tall_ofs at +4096), a3 = entries (spr_lut + 6144)
+        ; a2 = code_ofs (tall_ofs at +4096, wide_ofs at +6144, wide_ents_off at +8192)
+        ; a3 = entries (spr_lut + 8196)
         move.l  a0,a2
-        lea     6144(a0),a3
+        lea     8196(a0),a3
 
         ; a0 = sprbuf (current entry), a4 = end_ptr (limit), stack = sprbuf_end
         move.l  a1,a0
         lea     2048(a1),a4
-        move.l  a4,-(sp)                ; 0(sp) = sprbuf_end (hard 2KB cap)
+        move.l  a4,-(sp)                ; 8(sp) = sprbuf_end (hard 2KB cap)
 
         tst.w   d0
         beq.s   .lim_full
@@ -88,6 +94,135 @@ _sprites_build_live:
         and.w   #3,d3
         or.b    d3,d7                   ; d7.b = want_key (0..63)
 
+        ; ---- ULTRA-FAST PATH: consecutive w=1, h=2 horizontal 32x32 pair! ----
+        ; Check (d0 & $1E00) == $0800 (h==2, w==1) and next entry exists (a0+8 < a4)
+        move.w  d0,d3
+        and.w   #$1E00,d3
+        cmp.w   #$0800,d3
+        bne.w   .decode_general
+        lea     8(a0),a3                ; temporarily peek next entry (reload a3 if fallback!)
+        cmpa.l  a4,a3
+        bhs.w   .reload_a3_general
+        cmp.w   (a3),d0                 ; exact same enable|fy|fx|h|w|y0?
+        bne.w   .reload_a3_general
+        move.w  4(a3),d3                ; d2b = spr[offs+6]
+        move.w  d3,d4
+        eor.w   d2,d4
+        and.w   #$F000,d4               ; same colour?
+        bne.w   .reload_a3_general
+        sub.w   d2,d3
+        and.w   #$01FF,d3
+        cmp.w   #16,d3                  ; raw x1 - x0 == 16 (screen_x1 == screen_x0 - 16)?
+        bne.w   .reload_a3_general
+
+        ; Look up wide_ofs[c0 >> 1] at 6144(a2)
+        move.w  2(a0),d4                ; c0
+        and.w   #$07FE,d4
+        add.w   #6144,d4
+        moveq   #0,d5
+        move.w  (a2,d4.w),d5            ; widx
+        cmp.w   #$FFFF,d5
+        beq.w   .reload_a3_general
+
+        ; Compute wide_entry pointer: a2 + 8192(a2).l + widx * 6
+        move.w  2(a3),d3                ; d3 = c1 (left half even code)
+        and.w   #$07FE,d3
+        move.l  d5,d4
+        add.l   d4,d4                   ; *2
+        add.l   d4,d5                   ; *3
+        add.l   d5,d5                   ; *6
+        add.l   8192(a2),d5             ; + wide_ents_byte_ofs
+        lea     (a2,d5.l),a3            ; a3 = wide_entry ptr (6 bytes each)
+
+        ; Scan wide_entries matching c1 (word) and (key & $3F) == want_key (or flip fallback)
+        move.l  a4,-(sp)                ; save end_ptr
+        suba.l  a4,a4                   ; best = NULL
+.w_scan:
+        cmp.w   (a3),d3                 ; c1 match?
+        bne.s   .w_more
+        move.b  2(a3),d4
+        and.b   #$3F,d4
+        cmp.b   d7,d4
+        beq.s   .w_exact
+        and.b   #3,d4
+        move.b  d7,d5
+        and.b   #3,d5
+        cmp.b   d5,d4
+        bne.s   .w_more
+        move.l  a3,a4                   ; best = flip match
+.w_more:
+        tst.b   2(a3)                   ; bit 7 (last)?
+        bmi.s   .w_done_scan
+        addq.l  #6,a3
+        bra.s   .w_scan
+.w_exact:
+        move.l  a3,a4
+.w_done_scan:
+        move.l  a4,d5                   ; found match?
+        beq.s   .w_no_match
+
+        ; Decode x0, y0 for the 32x32 pair!
+        and.w   #$01FF,d2
+        btst    #8,d2
+        beq.s   .wxpos
+        sub.w   #$0200,d2
+.wxpos:
+        neg.w   d2
+        add.w   #240-16,d2              ; d2 = x_left = x0 - 16
+        cmp.w   #256,d2
+        bge.s   .w_skip_pair
+        cmp.w   #-32,d2
+        ble.s   .w_skip_pair
+
+        move.w  d0,d1
+        and.w   #$01FF,d1
+        btst    #8,d1
+        beq.s   .wypos
+        sub.w   #$0200,d1
+.wypos:
+        neg.w   d1
+        add.w   #240-16,d1              ; d1 = py_top = y0 - 16
+        cmp.w   #248,d1
+        bge.s   .w_skip_pair
+        cmp.w   #-24,d1
+        ble.s   .w_skip_pair
+
+        cmp.w   #MAX_LIVE_BOBS,d6
+        bhs.s   .w_skip_pair
+
+        ; Emit 32x32 bob from best (a4): [2]=key, [3]=tx_ty, [4..5]=bid
+        moveq   #0,d0
+        move.b  3(a4),d0                ; tx_ty
+        move.w  d0,d3
+        lsr.w   #4,d3                   ; tx (0..15)
+        add.w   d2,d3                   ; + x_left
+        add.w   a5,d3                   ; + cam_x
+        move.w  d3,(a1)+                ; dst[0] = wx
+
+        and.w   #15,d0                  ; ty & 15
+        btst    #6,2(a4)                ; ty >= 16?
+        beq.s   .w_tylo
+        add.w   #16,d0
+.w_tylo:
+        add.w   d1,d0                   ; + py_top
+        add.w   a6,d0                   ; + base_y
+        move.w  d0,(a1)+                ; dst[1] = wy
+
+        move.w  4(a4),(a1)+             ; dst[2] = bid
+        addq.w  #1,d6
+
+.w_skip_pair:
+        move.l  (sp)+,a4                ; restore end_ptr
+        lea     8196(a2),a3             ; restore entries ptr
+        add.w   #16,a0                  ; consumed BOTH entries!
+        bra.w   .outer
+
+.w_no_match:
+        move.l  (sp)+,a4                ; restore end_ptr
+.reload_a3_general:
+        lea     8196(a2),a3             ; restore entries ptr
+
+.decode_general:
         ; x0 = 240 - sign_ext9(d2 & $1FF) -> 6(sp)
         and.w   #$01FF,d2
         btst    #8,d2
@@ -111,7 +246,7 @@ _sprites_build_live:
 
         ; h = 1 << ((d0 >> 11) & 3) -> 2(sp)
         move.w  d0,d4
-        rol.w   #5,d4                   ; bits 12..11 -> bits 1..0
+        rol.w   #5,d4
         and.w   #3,d4
         moveq   #1,d3
         lsl.w   d4,d3
@@ -119,7 +254,7 @@ _sprites_build_live:
 
         ; w = 1 << ((d0 >> 9) & 3) -> 0(sp)
         move.w  d0,d4
-        rol.w   #7,d4                   ; bits 10..9 -> bits 1..0
+        rol.w   #7,d4
         and.w   #3,d4
         moveq   #1,d5
         lsl.w   d4,d5
@@ -184,7 +319,7 @@ _sprites_build_live:
 .t_exact:
         move.l  a0,a4
 .t_emit:
-        ; Emit 16x32 tall bob from best (a4): bit6 of [0]=ty>>4, [1]=(tx<<4)|(ty&15), [2..3]=bid
+        ; Emit 16x32 tall bob from best (a4)
         moveq   #0,d0
         move.b  1(a4),d0                ; tx_ty
         move.w  d0,d2
@@ -227,7 +362,6 @@ _sprites_build_live:
         moveq   #1,d4                   ; fy == 1: start at code, step +1
 .y_start:
         move.w  4(sp),d1                ; d1 = py = y0
-        ; d3 = remaining y count (h), d5 = current code, d4 = code step
 .y_loop:
         cmp.w   #248,d1
         bge     .y_next
@@ -254,8 +388,6 @@ _sprites_build_live:
         move.l  a4,-(sp)                ; save end_ptr (use a4 as best ptr)
         lea     (a3,d2.l),a0
         move.l  a0,a4                   ; best = e
-        move.b  d7,d2
-        and.b   #3,d2                   ; d2.b = want_key & 3
 .c_scan:
         move.b  (a0),d0                 ; k = e[0]
         move.b  d0,d2
@@ -281,7 +413,7 @@ _sprites_build_live:
         move.b  1(a4),d0                ; tx_ty
         move.w  d0,d2
         lsr.w   #4,d2                   ; tx (0..15)
-        add.w   14(sp),d2               ; + px_col (6+8=14 because 2 longs pushed)
+        add.w   14(sp),d2               ; + px_col (6+8=14)
         add.w   a5,d2                   ; + cam_x
         move.w  d2,(a1)+                ; dst[0] = wx
 
@@ -334,12 +466,12 @@ _hud_sync_reset:
         moveq   #16-1,d1
 .rs2:   move.l  d0,(a0)+
         dbra    d1,.rs2
+        st      _oscar_pal_dirty
         rts
 
 ; ------------------------------------------------------------------
 ; void hud_sync_ram(__reg("a0") const uint8_t *ram)
-; Fast longword-comparing sync of arcade text_ram ($2000) & text pal ($3A00)
-; into Amiga HUD strip. Takes ~3-5 raster lines when mostly unchanged.
+; Fast tight cmpm.l + dbne scan of arcade text_ram ($2000) & text pal ($3A00).
 ; ------------------------------------------------------------------
 _hud_sync_ram:
         movem.l d2-d5/a2-a5,-(sp)
@@ -348,11 +480,11 @@ _hud_sync_ram:
         ; 1) Strip rows 0 & 1 (cells 0..63 <- ram + $2080, 32 contiguous longs!)
         lea     $2080(a5),a2
         lea     hud_prev_raw,a3
-        moveq   #0,d4                   ; cell index
+        moveq   #0,d4                   ; base cell index
         moveq   #32-1,d5
         bsr     .sync_span
 
-        ; 2) Strip row 2 cols 0..3 (cells 64..67: 64=$26C0, 65=$2702, 66=$2704, 67=$26C6)
+        ; 2) Strip row 2 cols 0..3 (cells 64..67)
         lea     hud_prev_raw+128,a3
         move.w  $26C0(a5),d1
         moveq   #64,d0
@@ -373,7 +505,7 @@ _hud_sync_ram:
         moveq   #14-1,d5
         bsr     .sync_span
 
-        ; 4) Strip row 3 cols 0..3 (cells 96..99: 96=$2700, 97=$2742, 98=$2744, 99=$2706)
+        ; 4) Strip row 3 cols 0..3 (cells 96..99)
         move.w  $2700(a5),d1
         moveq   #96,d0
         bsr     .sync_one
@@ -393,7 +525,10 @@ _hud_sync_ram:
         moveq   #14-1,d5
         bsr     .sync_span
 
-        ; 6) Text palette ($3A00..$3A3F = 32 words = 16 longs)
+        ; 6) Text palette ($3A00..$3A3F = 32 words = 16 longs): skip completely unless dirty!
+        tst.b   _oscar_pal_dirty
+        beq.s   .hud_done
+        clr.b   _oscar_pal_dirty
         lea     $3A00(a5),a2
         lea     hud_prev_pal,a3
         lea     _hud_colours,a4
@@ -402,7 +537,6 @@ _hud_sync_ram:
 .pal_lp:
         cmpm.l  (a2)+,(a3)+
         beq.s   .pal_same
-        ; At least one of the 2 palette words changed: re-check both
         subq.l  #4,a2
         subq.l  #4,a3
         bsr.s   .pal_one
@@ -419,23 +553,30 @@ _hud_sync_ram:
         movem.l (sp)+,d2-d5/a2-a5
         rts
 
-; Helper: sync a contiguous span of (d5+1) longs from (a2) vs (a3), starting at cell d4
+; Helper: tight dbne scan of (d5+1) longs from (a2) vs (a3), base cell d4.
+; Runs at ~30 cycles/long when unchanged!
 .sync_span:
-.sp_lp:
+        move.w  d5,d3                   ; save initial count (n-1)
+.sp_fast:
         cmpm.l  (a2)+,(a3)+
-        beq.s   .sp_same
+        dbne    d5,.sp_fast             ; loops while equal and d5 != -1!
+        beq.s   .sp_ret                 ; all equal -> done!
+        ; Mismatch at index (d3 - d5): compute cell = d4 + (d3 - d5) * 2
         subq.l  #4,a2
         subq.l  #4,a3
+        move.w  d3,d0
+        sub.w   d5,d0
+        add.w   d0,d0
+        add.w   d4,d0                   ; cell index of first word in this long
+        move.w  d0,-(sp)
         move.w  (a2)+,d1
-        move.w  d4,d0
         bsr.s   .sync_one
-        move.w  (a2)+,d1
-        move.w  d4,d0
+        move.w  (sp)+,d0
         addq.w  #1,d0
+        move.w  (a2)+,d1
         bsr.s   .sync_one
-.sp_same:
-        addq.w  #2,d4
-        dbra    d5,.sp_lp
+        dbra    d5,.sp_fast
+.sp_ret:
         rts
 
 ; Helper: check single word d1 against (a3)+ for cell d0, calling _hud_put if changed
@@ -460,9 +601,8 @@ _hud_sync_ram:
         beq.s   .po_same
         move.w  d0,(a3)+
         move.w  d4,d2
-        and.w   #7,d2                   ; skip indices 0, 8, 16, 24 (transparent)
+        and.w   #7,d2
         beq.s   .po_ret
-        ; Convert arcade 12-bit BGR ($0BGR) -> Amiga 12-bit RGB ($0RGB)
         move.w  d0,d1
         and.w   #$0F00,d1
         lsr.w   #8,d1                   ; B -> bits 3..0

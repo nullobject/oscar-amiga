@@ -82,15 +82,26 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   short n_any = (head.version == PACK_VERSION_LIVE) ? 7 : 5;
   short n_sec = (head.version == PACK_VERSION_LIVE) ? 10 : 8;
   if (ok) ok = Read(file, sizes, (LONG)(n_sec * 4)) == (LONG)(n_sec * 4);
+  uint32_t front_pad = (uint32_t)head.w * 2;
   if (ok) {
-    stage->any_bytes = stage->chip_bytes = 0;
+    stage->any_bytes = front_pad;
+    stage->chip_bytes = 0;
     for (short i = 0; i < n_sec; i++) *(i < n_any ? &stage->any_bytes : &stage->chip_bytes) += sizes[i];
     // The graphics first: they are the big piece, and the lists then fit in
-    // whatever holes there are.
+    // whatever holes there are. Reserve one zeroed row right after stage.front
+    // so scene_stage() can reuse it in-place as front_map (~8 KB RAM saved).
     stage->chip_mem = AllocMem(stage->chip_bytes, MEMF_CHIP);
     stage->any_mem = AllocMem(stage->any_bytes, MEMF_PUBLIC);
-    ok = stage->any_mem && stage->chip_mem && Read(file, stage->any_mem, (LONG)stage->any_bytes) == (LONG)stage->any_bytes &&
+    uint32_t pre = sizes[0] + sizes[1];
+    uint32_t post = stage->any_bytes - pre - front_pad;
+    ok = stage->any_mem && stage->chip_mem &&
+         Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
+         Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post &&
          Read(file, stage->chip_mem, (LONG)stage->chip_bytes) == (LONG)stage->chip_bytes;
+    if (ok) {
+      uint8_t *z = (uint8_t *)stage->any_mem + pre;
+      for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+    }
   }
   Close(file);
   if (!ok) return false;
@@ -100,6 +111,7 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
     if (i == n_any) p = stage->chip_mem;
     part[i] = p;
     p += sizes[i];
+    if (i == 1) p += front_pad;
   }
   stage->number = number;
   stage->w = head.w;
@@ -108,7 +120,7 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   stage->num_front = head.num_front;
   stage->num_bobs = head.num_bobs;
   stage->map = (const uint16_t *)part[0];
-  stage->front = (const uint16_t *)part[1];
+  stage->front = (uint16_t *)part[1];
   stage->front_tab = (const uint16_t *)part[2];
   stage->bobs_tab = (const struct BobDef *)part[3];
   stage->pal = (const uint16_t *)part[4];

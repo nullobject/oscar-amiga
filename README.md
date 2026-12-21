@@ -18,11 +18,16 @@ twice per picture.
 
 - `tools/` — analysis tools for the arcade game (Python 3, numpy, Pillow)
   - `dis6809.py`, `autotrace.py` — 6809 disassembler that follows jump tables
+  - `covtrace.py`, `annotate.py`, `ramxref.py`, `checklabels.py`, `spawnlist.py`,
+    `enemytypes.py`, `enemysheet.py` — labelled
+    listings with code and data separated, from `disasm/oscar.sym` and a trace of
+    what the emulated machine executes and reads (see `disasm/README.md`)
   - `m6809.py`, `oscar_emu.py` — emulator for the two game CPUs and the video
     hardware (no sound CPU); renders frames and saves machine states
   - `run2.py`, `run3.py`, `load.py`, `stages.py`, `maps.py`, `quant.py` — attract
     and autopilot runs, per-frame statistics, CPU load, per-stage palettes,
     full-level map renders, 32-colour test
+- `disasm/` — labels and notes for the two 6809 programs (no ROM contents)
 - `amiga/` — the OCS prototype (vbcc `+kick13`, NDK 1.3, fs-uae)
   - `src/` — 256x240, 4- or 5-bitplane scrolling playfield with blitter sprites
     and the tiles that cover them, double-buffered and drawn at 25 fps (each

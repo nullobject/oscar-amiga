@@ -1,0 +1,339 @@
+; Labels for the two 6809 programs of the arcade board, for tools/annotate.py.
+; Names and comments only: no ROM contents. A trailing "?" in a comment marks a guess.
+;
+; main  = du10 (8000-FFFF, fixed) with ed09 banked at 4000-7FFF (data only)
+; sub   = du11 (4000-FFFF)
+; ram   = 0000-1FFF shared by both CPUs; 2000-3FFF video RAM and I/O, main only
+; sram  = the sub CPU's private page 0F00-0FFF
+
+; ---------------------------------------------------------------- shared RAM
+ram 0000 score_p1               ; 3 bytes BCD
+ram 0003 score_p2               ; 3 bytes BCD
+ram 0006 hiscore                ; 3 bytes BCD
+ram 000C credits                ; BCD
+ram 0010 attract_step           ; 0-3, which demo the attract mode plays next
+ram 0011 sub_cmd                ; main -> sub. 00/01 = frame phases, 80+ = command (80 stage setup, 91 self test)
+ram 0012 sub_ack                ; sub -> main. 01 = objects moved, 02 = frame finished; bit 7 set while a command runs
+ram 0013 sub_sound              ; sound number the sub CPU wants played
+ram 0014 difficulty             ; DSW1 bits 2-3
+ram 0015 game_mode              ; bit 7 playing (clear = attract), bit 1 player 2's turn, bit 0 two players
+ram 0016 dsw0_copy
+ram 0017 dsw1_copy
+ram 0018 joy_edge               ; buttons that went down this frame
+ram 0019 joy_held               ; 01 up 02 down 04 left 08 right 10 fire 20 jump 40 select weapon
+ram 001C frame_count
+ram 001D idle_count             ; incremented while waiting; a random number source
+ram 001E player_y               ; world Y, 16.8 fixed (1E-20)
+ram 0021 player_x               ; world X, 16.8 fixed (21-23)
+ram 0024 player_sy              ; screen Y word, as written to the sprite list
+ram 0026 player_sx              ; screen X word
+ram 0028 dying_timer            ; counts up after the player dies
+ram 0029 clear_timer            ; counts up after the stage is cleared
+ram 002A player_vy              ; jump/fall speed, 8.8
+ram 0038 fire_repeat
+ram 003D timer_bcd              ; stage time, 3 BCD digits (3D low nibble, 3E)
+ram 003F scroll_mode            ; from the stage record; selects the column/row redraw routine
+ram 0040 sprites_prev           ; sprite list entries written last frame
+ram 0041 sprites_now            ; sprite list entries written so far this frame
+ram 0042 energy                 ; hit points
+ram 0043 hit_flash              ; invulnerability time after a hit
+ram 0046 msg_flag               ; bit 7: a message is on screen
+ram 0047 msg_timer
+ram 0049 scroll_x_min           ; scroll limits and follow margins, from the stage record
+ram 004B scroll_x_max
+ram 004D margin_left
+ram 004E margin_right
+ram 0053 scroll_y_min
+ram 0055 scroll_y_max
+ram 0057 margin_top
+ram 0058 margin_bottom
+ram 0065 demo_pos               ; offset into demo_script
+ram 0066 demo_hold              ; frames left for the current demo input
+ram 0067 demo_input
+ram 0061 probe_y                ; world position (61-62, 63-64) that terrain_at looks up
+ram 0063 probe_x
+ram 006A spawn_edge             ; furthest scroll position whose enemies have been spawned (sub)
+ram 0077 autoscroll_dir         ; non-zero: scroll Y moves by itself towards autoscroll_to
+ram 0078 autoscroll_to
+ram 007B player_flags           ; start of the block 7B-9E saved per player at save_p1 / save_p2. 80 dead, 40 stage cleared, 10 in the air?, 08 just hit
+ram 007C player_state           ; bit 7 = jumping/falling
+ram 007D lives
+ram 007E boss_flag
+ram 007F stage                  ; 0-7
+ram 0080 area                   ; index of the stage record in use (a stage has one or more areas)
+ram 0084 scroll_y               ; 16.8 fixed (84-86); 84-85 go to the BAC06 Y scroll register
+ram 0087 scroll_x               ; 16.8 fixed (87-89); 87-88 go to the BAC06 X scroll register
+ram 008A scroll_y_prev          ; last frame's scroll (8A-8C)
+ram 008D scroll_x_prev          ; (8D-8F)
+ram 0090 weapon_stock
+ram 0091 weapon_menu            ; state of the weapon select bar
+ram 0092 weapon_cursor
+ram 0094 weapon_kind
+ram 0095 helper_count
+ram 0096 power_flags            ; bit 2 = shield
+ram 0097 shield_hits
+ram 009F helpers                ; 3 x 25 bytes
+ram 00EA shots                  ; 3 x 24 bytes, the player's bullets
+ram 0132 bombs                  ; 2 x 24 bytes ?
+ram 0162 helper_shots           ; 3 x 24 bytes ?
+ram 01AA enemy_shots            ; 12 x 25 bytes
+ram 02D6 enemies                ; 17 x 30 bytes, the main object table
+ram 04D4 lifts                  ; 11 x 19 bytes, stages 4-7 only
+ram 05D2 sparks                 ; 16-byte records, explosion debris
+ram 0712 save_p1                ; player_block of player 1
+ram 0736 save_p2
+ram 075A hiscore_table
+ram 0800 terrain_map            ; this stage's solid/empty map for the enemies, 32 bytes a row, copied in by the sub CPU
+ram 0A00 stage_records          ; 15 x 32 bytes, copied from the sub ROM at boot
+ram 0BE0 demo_script            ; pairs of (frames, input) for the attract mode
+ram 1000 shared_tables          ; 1000-17DF, copied from the sub ROM at boot
+ram 1800 ram_code               ; routine copied into RAM for the self test
+ram 2000 text_ram
+ram 2800 bg_ram
+ram 3000 sprite_ram             ; the sprite list: 8 bytes an entry, latched by SPRITE_DMA
+ram 3800 palette_ram
+
+; ---------------------------------------------------------------- main CPU
+main 8000 cfg_demo_record bytes x1  ; non-zero: record inputs into demo_script
+main 8001 cfg_mute_bgm bytes x1
+main 8002 default_hiscores bytes
+main 8048 vec_reset
+main 804B vec_nmi               ; coin
+main 804E vec_irq
+main 8059 boot
+main 808B attract_start
+main 809A start_1p
+main 80B0 start_2p
+main 80C4 game_start
+main 80C7 stage_begin
+main 80CA frame_loop
+main 80DC player_dead
+main 81D1 stage_cleared
+main 8117 attract_stages words x4   ; stage and area of each attract demo
+main 8205 clear_all
+main 826C game_init
+main 82E4 stage_vars_init
+main 831F stage_load            ; reads the stage record, asks the sub CPU to set up, draws the first screen
+;; record + 0 scroll Y, 2 scroll X, 4 player Y, 6 player X, 8-27 scroll limits and margins,
+;; 28 scroll_mode, 29 ROM bank, 30 time
+main 84B7 hud_static
+main 84F8 map_draw_full         ; fills the 4 x 256-cell tilemap from the area's map, then sets the scroll registers
+main 854C map_quarter_ptrs words x4
+main 8554 map_area_ptrs words
+main 85CC hud_weapons
+main 8762 hud_energy
+main 874C hud_stock
+main 88DE timer_tick
+main 8920 timer_decrement
+main 8930 hud_timer
+main 894F debug_pause
+main 897F frame                 ; one game frame, in step with the sub CPU through sub_cmd / sub_ack
+;; main: player_update, then sub_cmd = 1 lets the sub CPU move the enemies while main does shots and map
+;; edges; when sub_ack reaches 1 main builds the sprite list and waits for vblank; then collisions;
+;; when sub_ack reaches 2 the inputs are read for the next frame.
+main 89CE save_player1
+main 89E1 save_player2
+main 89F4 restore_player1
+main 8A07 restore_player2
+main 8A1A area_advance          ; moves to the next area when the player passes its boundary
+main 8A4F area_bounds bytes
+main 8A6F player_update         ; keeps last frame's scroll, moves the player, then scroll_follow
+main 8AA4 player_ground         ; dispatch on the joystick bits
+main 8ABD player_ground_tab ptrs x16
+main 8C66 player_jump_start
+main 8EBF player_air
+main 8EC9 player_fall
+main 914C scroll_follow         ; moves scroll_x / scroll_y to keep the player inside the margins, then player_sy / player_sx
+main 926F map_cell_at           ; tilemap cell under a world position: A = FF when solid
+main 92AA map_quarter_base words x4
+main 92B2 weapon_menu_update
+main 92BE weapon_menu_tab ptrs x5
+main 9679 weapon_pick
+main 9691 shots_fire
+main 969A shot_spawn            ; fire button: start a record in shots
+main 96F9 shot_spawn_alt
+main 9901 shots_update
+main 993D shot_type_tab ptrs x8
+main A154 helpers_update
+main A2F2 helpers_fire
+main A435 map_edges             ; draws the tile column or row the scroll has just uncovered
+main A65D map_edge_tab ptrs x4
+main A68D hit_enemies           ; shots and player against the enemies table
+main AB73 hit_enemy_shots       ; enemy shots against helpers and the player
+main AC70 sprites_build         ; writes the whole sprite list at sprite_ram, X = next free entry
+;; entry: word 0 = 8000 | size/flip bits | screen Y, word 1 = sprite code, word 2 = colour << 12 | screen X
+;; (the fourth word is unused). Entries left over from the previous frame are cleared.
+main ACB3 sprites_shots
+main AF0C sprites_bombs
+main AFE9 sprites_player
+main B301 sprites_helpers
+main B38C sprites_helper_shots
+main B545 sprites_lifts
+main B5A3 sprites_enemies       ; one draw routine per enemy type
+main B64B enemy_draw_tab ptrs x44
+main B6A3 enemy_dying_draw_tab ptrs x44
+main B6FB pickup_draw_tab ptrs x9
+main E577 sprites_enemy_shots
+main E5DD enemy_shot_draw_tab ptrs x13
+main E83B sprites_sparks
+main E895 input_read            ; joy_held / joy_edge from the player's port, or from the demo script
+main E912 demo_play
+main E93F demo_record
+main E97C palette_load          ; B = palette set number
+main E99B palette_sets dptrs
+main EDD3 text_clear
+main EDE0 text_fill
+main EDEE bg_clear
+main EDFB sprites_clear
+main EE1A vblank_wait           ; waits for vblank, latches the sprite list, writes the scroll registers, cycles palette colours
+main EEF8 palette_cycle_a words
+main EF38 palette_cycle_b words
+main EF50 text_draw             ; B = message number
+main EF6B text_messages dptrs
+main F30A score_add             ; B = entry in score_values
+main F360 score_values bytes
+main F404 score_draw
+main F458 title_screen
+main F4DE self_test
+main F53F stage_intermission
+main F6BE wait_frames           ; B = number of frames
+main F6C8 wait_one_frame
+main F704 sound_play            ; B = sound number; silent in attract mode unless DSW0 allows it
+main F7E6 credits_draw
+main F804 irq_handler
+main F827 hud_lives
+main F859 nmi_coin
+main F8F3 reset_entry
+
+; ---------------------------------------------------------------- sub CPU
+sub 4002 vec_reset
+sub 4005 vec_irq
+sub 4008 boot                   ; copies stage_records, demo_script and shared_tables into shared RAM, then idles
+sub 4051 idle
+sub 4055 irq_frame              ; raised by the main CPU once a frame, or with a command in sub_cmd
+;; frame: waits for sub_cmd = 1, then spawn, enemies_update, enemy_shots_update, lifts_update, sparks_update,
+;; sub_ack = 1, shots_hit_enemies, sub_ack = 2
+sub 407F irq_command
+sub 4092 command_tab ptrs x1
+sub 4094 cmd_stage_setup
+sub 409D terrain_load           ; copies the stage's terrain map to terrain_map
+sub 40C1 terrain_ptrs words      ; per stage: address and length
+sub 4DE1 lifts_init
+sub 4F17 demo_script_load
+sub 4F35 demo_script_ptrs dptrs x4
+sub 4F3D demo_scripts bytes
+sub 533D stage_records_rom bytes
+sub 551D shared_tables_rom bytes
+sub 5CFD cmd_self_test
+sub 5D33 spawn
+sub 5D3C spawn_from_list        ; starts the enemies whose position the scroll has reached
+sub D437 spawn_lists words x8      ; per stage: pointers to one placement list per 256-pixel strip (tools/spawnlist.py)
+sub 5E43 spawn_timed
+sub 5FA5 spawn_stage_special
+sub 6263 enemies_update         ; walks the enemies table and calls each type's routine
+sub 62F6 enemy_type_tab ptrs x44
+sub 634E pickup_tab ptrs x9      ; a killed enemy that carries an item becomes a pickup (flags 84); byte 2 selects the item
+sub C891 enemy_shots_update
+sub C8E6 enemy_shot_type_tab ptrs x13
+sub CFF8 lifts_update
+sub C825 terrain_at              ; looks up probe_y / probe_x in terrain_map
+sub D132 shots_hit_enemies
+sub D3CD sparks_update
+sub F937 rom_checksum
+
+; ---------------------------------------------------------------- enemy types
+; One update routine (sub) and one draw routine (main) per type. Stages are where spawn_lists
+; places the type (tools/spawnlist.py); sprite counts were measured with tools/enemysheet.py.
+; Types that are never placed are started by other code: bosses' parts, timed and special spawns.
+sub 6360 enemy_00_update          ; placed 33 times, stages 1, 2, 3, 4, 5, 6, 7
+main B70D enemy_00_draw
+sub 64B5 enemy_01_update          ; placed 13 times, stages 1, 5, 6, 7, 8
+main B798 enemy_01_draw
+sub 6727 enemy_02_update          ; placed 8 times, stages 2, 4, 5
+main B823 enemy_02_draw
+sub 6BF7 enemy_03_update          ; placed 2 times, stages 4
+main B8FC enemy_03_draw
+sub 6F7C enemy_04_update          ; placed 5 times, stages 1, 3
+main BA5F enemy_04_draw
+sub 72D6 enemy_05_update          ; placed 19 times, stages 1, 4, 5, 6, 7, 8
+main BB69 enemy_05_draw
+sub 77D4 enemy_06_update          ; placed 5 times, stages 5, 7, 8; 4 sprite entries
+main BC0B enemy_06_draw
+sub 7AEA enemy_07_update          ; placed 2 times, stages 4, 7
+main BD30 enemy_07_draw
+sub 7D71 enemy_08_update          ; placed 10 times, stages 2, 5, 6, 7, 8; 4 sprite entries
+main BDBF enemy_08_draw
+sub 7FF6 enemy_09_update          ; placed 10 times, stages 1, 2, 3, 5, 6, 7, 8; 4 sprite entries
+main BFC2 enemy_09_draw
+sub 81FD enemy_0A_update          ; never placed
+main C0D9 enemy_0A_draw
+sub 82C9 enemy_0B_update          ; placed 4 times, stages 2, 4, 5; 4 sprite entries
+main C0FD enemy_0B_draw
+sub 84C3 enemy_0C_update          ; placed 13 times, stages 3, 6, 7, 8; 4 sprite entries
+main C220 enemy_0C_draw
+sub 8883 enemy_0D_update          ; placed 3 times, stages 4, 5, 7
+main C33B enemy_0D_draw
+sub 8ADB enemy_0E_update          ; never placed; 9 sprite entries
+main C3D3 enemy_0E_draw
+sub 8D52 enemy_0F_update          ; never placed; 21 sprite entries
+main C69D enemy_0F_draw
+sub 92B0 enemy_10_update          ; never placed
+main C994 enemy_10_draw
+sub 94D3 enemy_11_update          ; placed 2 times, stages 4
+main CA97 enemy_11_draw
+sub 95E4 enemy_12_update          ; never placed; does nothing
+main CAF0 enemy_12_draw
+sub 95E5 enemy_13_update          ; never placed
+;   type 13 shares the draw routine at C0D9
+sub 9624 enemy_14_update          ; never placed
+main CB78 enemy_14_draw
+sub 9751 enemy_15_update          ; placed 1 times, stages 2; 6 sprite entries
+main CC03 enemy_15_draw
+sub 994A enemy_16_update          ; never placed; does nothing
+main CC55 enemy_16_draw
+sub 994B enemy_17_update          ; placed 14 times, stages 1, 2, 3, 4, 6, 7, 8
+main CC97 enemy_17_draw
+sub 9A4B enemy_18_update          ; placed 11 times, stages 1, 4, 5, 7
+main CCE8 enemy_18_draw
+sub 9B8B enemy_19_update          ; placed 15 times, stages 4, 5, 6, 7, 8
+main CD26 enemy_19_draw
+sub 9CC8 enemy_1A_update          ; placed 12 times, stages 1, 2, 3, 4, 5, 7
+main CD60 enemy_1A_draw
+sub 9E02 enemy_1B_update          ; placed 13 times, stages 2, 5, 6, 8
+main CD9A enemy_1B_draw
+sub 9F5C enemy_1C_update          ; placed 9 times, stages 5, 6
+main CE0F enemy_1C_draw
+sub A07E enemy_1D_update          ; placed 31 times, stages 2, 3, 8
+main CE40 enemy_1D_draw
+sub A0BA enemy_1E_update          ; placed 2 times, stages 8
+main CE60 enemy_1E_draw
+sub A177 enemy_1F_update          ; never placed
+main CEC0 enemy_1F_draw
+sub A484 enemy_20_update          ; placed 2 times, stages 7
+main CF6E enemy_20_draw
+sub A84A enemy_21_update          ; placed 1 times, stages 8; 13 sprite entries
+main D0E7 enemy_21_draw
+sub AD0B enemy_22_update          ; never placed; does nothing
+main D3A1 enemy_22_draw
+sub AD0C enemy_23_update          ; never placed; 6 sprite entries
+main D3A2 enemy_23_draw
+sub B1CF enemy_24_update          ; placed 1 times, stages 8; 23 sprite entries
+main D5F0 enemy_24_draw
+sub B6D9 enemy_25_update          ; placed 1 times, stages 8; 12 sprite entries
+main DAA0 enemy_25_draw
+sub BDE8 enemy_26_update          ; placed 1 times, stages 1; 6 sprite entries
+main DF8D enemy_26_draw
+sub BF49 enemy_27_update          ; placed 5 times, stages 5
+main E04F enemy_27_draw
+sub C03D enemy_28_update          ; placed 2 times, stages 3, 4
+main E0C0 enemy_28_draw
+sub C20A enemy_29_update          ; never placed
+main E0E5 enemy_29_draw
+sub C524 enemy_2A_update          ; placed 9 times, stages 3
+main E131 enemy_2A_draw
+sub C5D8 enemy_2B_update          ; placed 3 times, stages 3
+main E16E enemy_2B_draw
+main E197 enemy_dying_draw_small
+main E238 enemy_dying_draw_b
+main E2D9 enemy_dying_draw_large
+main E26E enemy_dying_draw_d

@@ -15,6 +15,7 @@
         xdef    _oscar_rd_a0_s
         xdef    _oscar_daa
         xdef    _oscar_sprite_dma
+        xdef    _oscar_push_sound
         xdef    _oscar_set_bank
         xdef    _oscar_sub_phase1
         xdef    _oscar_sub_phase2
@@ -146,6 +147,25 @@ _oscar_sprite_dma:
         dbra    d2,.cpy
         movem.l (sp)+,d2/a0-a1
 .sd_done:
+        move.w  (sp)+,ccr
+        rts
+
+; ------------------------------------------------------------------
+; SOUND_LATCH ($3D80): store d2.b in _oscar_last_sound and push into
+; 16-byte ring buffer _oscar_snd_q for Paula audio. Preserves all regs & CCR.
+; ------------------------------------------------------------------
+_oscar_push_sound:
+        move.w  sr,-(sp)
+        move.b  d2,_oscar_last_sound
+        movem.l d6/a0,-(sp)
+        moveq   #0,d6
+        move.b  _oscar_snd_wr,d6
+        lea     _oscar_snd_q,a0
+        move.b  d2,(a0,d6.w)
+        addq.b  #1,d6
+        andi.b  #15,d6
+        move.b  d6,_oscar_snd_wr
+        movem.l (sp)+,d6/a0
         move.w  (sp)+,ccr
         rts
 
@@ -359,6 +379,8 @@ _oscar_sprbuf:
         xdef    _oscar_scroll_x
         xdef    _oscar_scroll_y
         xdef    _oscar_last_sound
+        xdef    _oscar_snd_q
+        xdef    _oscar_snd_wr
         xdef    _oscar_bank
         xdef    _oscar_h
         xdef    _oscar_idle_override
@@ -375,6 +397,8 @@ _oscar_vblank:            dc.b    $00
 _oscar_dsw0:              dc.b    $7F
 _oscar_dsw1:              dc.b    $BF
 _oscar_last_sound:        dc.b    $00
+_oscar_snd_wr:            dc.b    $00
+_oscar_snd_q:             dcb.b   16,0
 _oscar_bank:              dc.b    $00
 _oscar_h:                 dc.b    $00
 _oscar_skip_sprdma:       dc.b    $00

@@ -185,6 +185,25 @@ def main():
         m.run_frame()
         collect_sprbuf(m, cells, codes_by_col)
 
+    # 4b. Stage 1 end boss arena (scroll_x >= $0700 spawns enemy_20 with flags=0x81)
+    if stage == 0:
+        m.restore(blob); m.dsw1 = 0xBF
+        m.ram[0x87], m.ram[0x88] = 0x07, 0x00
+        m.ram[0x84], m.ram[0x85] = 0x00, 0x68
+        m.ram[0x21], m.ram[0x22] = 0x07, 0x40
+        m.ram[0x1E], m.ram[0x1F] = 0x00, 0xB0
+        m.ram[0x80] = 1
+        for i in range(400):
+            m.ram[0x42] = 3
+            m.in0 = 0xFF ^ (0x10 if i % 4 < 2 else 0) ^ (0x20 if i % 35 < 10 else 0)
+            m.run_frame()
+            collect_sprbuf(m, cells, codes_by_col)
+        # Ensure all 46 static enemy_20 sprite codes ($280..$2AD) in normal colour 5 are present
+        for cd in range(0x280, 0x2AE):
+            if m.sprites[cd].any():
+                cells.add((cd, 5, 0, 0))
+                codes_by_col.add((cd, 5))
+
     # 5. Mirror flipx ONLY for directional player/enemy sprites (not explosions, sparks, pickups, or large bosses)
     #    Note: pat 3 already walks/fires both left and right, so player & shots already have both orientations!
     #    Only mirror codes < 0x100 (regular enemies/player) that were seen with fy==0.

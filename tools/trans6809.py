@@ -366,24 +366,30 @@ class Transcoder:
         self.ram_x, self.ram_y = compute_ram_regs(which, self.code, st['subs'], self.jtabs, self.tables)
         self._build_paged_rom()
 
+    def _is_dead_selftest(self, a):
+        if self.which == 'main':
+            return a >= 0xF8F3 or (0x8048 <= a < 0x8059)
+        return (0x5CFD <= a < 0x5D33) or a >= 0xF937 or (0x4002 <= a < 0x4017)
+
     def _build_paged_rom(self):
         """Pack only 64-byte ROM pages containing non-code data, eliminating dead 6809 opcodes."""
         lo = 0x8000 if self.which == 'main' else 0x4000
-        hi = 0x10000
+        hi = 0xF8F3 if self.which == 'main' else 0xF937
         code_b = set()
         for a, c in self.code.items():
             if lo <= a < hi:
                 code_b.update(range(a, a + c[0]))
         data_b = set(range(lo, hi)) - code_b
-        # Also include any static ROM dref targets (in case self-test/checksum sweeps code)
+        # Also include any static ROM dref targets in active gameplay code
         for a, (n, text, flow, tg, dref) in self.code.items():
+            if self._is_dead_selftest(a): continue
             if dref is not None and lo <= dref < hi and not text.startswith(('JMP', 'JSR')):
                 data_b.add(dref)
                 if dref + 1 < hi: data_b.add(dref + 1)
         self.rom_lo = lo
         self.page_ofs = []
         self.packed_rom = bytearray()
-        for p in range(lo, hi, 64):
+        for p in range(lo, 0x10000, 64):
             if any(x in data_b for x in range(p, p + 64)):
                 self.page_ofs.append(len(self.packed_rom))
                 for x in range(p, p + 64):
@@ -1427,25 +1433,21 @@ class Transcoder:
         for name, addr in exports:
             exp_by_addr[addr].append(name)
 
-        # Emit all transcoded instructions in address order
+        # Emit all transcoded instructions in address order (skipping unreachable power-on self-test)
         addrs = sorted(self.code)
         for a in addrs:
-            # Skip reset self-test ($F8F3+) in main? No, keep it; only skip unreachable.
+            if self._is_dead_selftest(a):
+                continue
             if a in exp_by_addr:
                 for name in exp_by_addr[a]:
                     self.emit(f'_{name}:')
             self.emit(f'{self.lbl(a)}:')
-            # Special cut points in sub so phase1 / phase2 / boot_copy return cleanly!
-            if self.which == 'sub':
-                if a == 0x404C:
-                    # End of sub boot (copied stage_records, demo_script, shared_tables): return!
-                    self.emit('\trts')
-                    continue
-                if a == 0x4074:
-                    # Before shots_hit_enemies: phase1 ended at 4072 (STA <sub_ack) -> return!
-                    # (oscar_s_phase2 label is emitted right here, so put rts BEFORE the label!)
-                    # Handled below: emit rts right after 4072!
-                    pass
+            if self.which == 'sub' and a == 0x404C:
+                self.emit('\trts')
+                continue
+            if self.which == 'sub' and a == 0x4081:
+                # LBCC cmd_self_test skipped (self-test never invoked during gameplay)
+                continue
             self.transcode_insn(a)
             if self.which == 'sub' and a == 0x4072:
                 self.emit('\trts\t; end of sub phase1')

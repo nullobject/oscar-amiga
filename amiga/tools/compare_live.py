@@ -4,7 +4,8 @@ Matches screenshots of the running prototype against the reference render of
 every picture it can show: the playfield and the HUD strip together (see
 display.py). A screenshot that equals one reference exactly was a complete,
 untorn picture with the HUD that belongs to it; otherwise the closest reference
-and the difference are reported. Run it from amiga/."""
+and the difference are reported. An all-black screenshot is reported as dark and
+is not an error: the display is off while a stage is loaded. Run it from amiga/."""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
@@ -20,7 +21,9 @@ for n in names:                             # one reference at a time: there are
         if best[i][0] is None or d < best[i][0]: best[i] = (d, n)
 bad = 0
 for (path, win, outside), (d, n) in zip(shots, best):
-    if d or outside:
+    if win.max() <= 8 and not outside:      # the display is off while a stage is loaded
+        print('%s: dark' % os.path.basename(path))
+    elif d or outside:
         bad += 1
         ys, xs = np.nonzero(np.abs(reference('build', n, hud) - win).max(axis=2) > 8)
         where = ' (x %d..%d, y %d..%d)' % (xs.min(), xs.max(), ys.min(), ys.max()) if len(ys) else ''

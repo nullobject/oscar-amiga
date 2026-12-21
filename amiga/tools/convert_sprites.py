@@ -5,14 +5,14 @@ usage: convert_sprites.py <romdir> <play.state> <nframes> <outdir> [skip]   (nee
 
 Each arcade sprite entry (w x h cells of 16x16) becomes one bob, split into pieces at most
 32px wide; pieces with no pixels are dropped and the rest are trimmed to the bounding
-box of their pixels. Bobs are unique by image after remapping to the 32-colour Amiga palette.
+box of their pixels. Bobs are unique by image after remapping to the Amiga palette.
 
-  bobs.bank    chip data: per bob, image then mask; 5 planes interleaved, w words per plane row
+  bobs.bank    chip data: per bob, image then mask; planes interleaved, w words per plane row
   bobs.tab     per bob: uint16 w_words, uint16 h_px, uint32 offset into bobs.bank
   replay.bin   per frame: uint16 cam_x, cam_y, count, then count x (int16 world_x, world_y, uint16 bob)
   replay.h     counts;  ref_frame_<n>.png  reference composites for chosen frames
 """
-import sys, os, struct, json
+import sys, os, struct, json, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
 from oscar_emu import Oscar, W_RGB
@@ -20,10 +20,11 @@ from PIL import Image
 import numpy as np
 
 romdir, state, nframes, outdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-BPP = 5
+BPP = int(re.search(r'NB_BPP (\d+)', open(os.path.join(outdir, 'stage.h')).read()).group(1))
+NCOL = 1 << BPP
 SKIP = int(sys.argv[5]) if len(sys.argv) > 5 else 0   # frames to run before recording starts
 amiga = struct.unpack('>32H', open(os.path.join(outdir, 'stage.pal'), 'rb').read())
-amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga], np.float32)
+amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga[:NCOL]], np.float32)
 wts = np.array([0.30, 0.59, 0.11], np.float32)
 dac = lambda v: W_RGB[0] * (v & 1) + W_RGB[1] * ((v >> 1) & 1) + W_RGB[2] * ((v >> 2) & 1) + W_RGB[3] * ((v >> 3) & 1)
 near_cache = {}

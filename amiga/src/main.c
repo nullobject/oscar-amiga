@@ -2,7 +2,7 @@
  *
  * Replays a recording of real arcade gameplay (camera position and sprite list
  * for every frame of stage 1, captured from the original code running in the
- * emulator) over the scrolling 256x240, 32-colour playfield, and times it.
+ * emulator) over the scrolling 256x240 playfield (16 or 32 colours), and times it.
  * There is no game logic here: this measures what the display costs.
  *
  * Left mouse button quits. On exit it writes result.txt (frame timing).

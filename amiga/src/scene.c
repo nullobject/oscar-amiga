@@ -1,7 +1,7 @@
 /* Oscar OCS prototype: the tile playfield.
  *
  * This is eloquent-inmates' scene.c cut down to the tile stream (no bobs yet)
- * and widened: 5 bitplanes instead of 3, 16-bit tile ids instead of 8-bit, and
+ * and widened: 4 or 5 bitplanes instead of 3, 16-bit tile ids instead of 8-bit, and
  * a tile bank that the converter already stores doubled. The strip buffer
  * itself (nearbuf.c/.h) is the engine's, unchanged apart from its column period. */
 #include <clib/exec_protos.h>
@@ -34,7 +34,7 @@ int16_t camera_x, camera_y;
 #define BLANK_LINE_BYTES FETCH_BYTES
 #define PREFETCH_MARGIN 32
 #define TILE_ROWS (TILE_SIZE * NB_BPP)      // blitter rows in one tile
-#define DBL_TILE_BYTES (TILE_ROWS * 2 * 2)  // 320: each plane row twice, one word each
+#define DBL_TILE_BYTES (TILE_ROWS * 2 * 2)  // each plane row twice, one word each
 #define TWIN_DMOD (NB_COLS * 2 - 2)
 #define TWIN_ROWS (TILE_ROWS * 2)
 #define TILE_STEP ((uint32_t)TILE_SIZE * NB_LINE_BYTES)
@@ -48,13 +48,25 @@ static uint16_t slot_tile[NB_MAX_ROWS][32];
 static uint32_t row_off[NB_MAX_ROWS];
 static uint16_t blit_count;
 
-#if NB_LINE_BYTES != 380
-#error buf_off() hardcodes the 380-byte line
+/* Shift-and-add forms of the per-plane-count multiplies (vbcc calls a library
+ * routine for a 32-bit multiply): a buffer line is NB_BPP * 76 bytes, a doubled
+ * tile NB_BPP * 64, and a bob NB_BPP blitter rows per pixel row. */
+#if NB_BPP == 5 && NB_LINE_BYTES == 380
+#define LINE_OFF(l) (((l) << 8) + ((l) << 6) + ((l) << 5) + ((l) << 4) + ((l) << 3) + ((l) << 2))
+#define TILE_OFF(t) (((uint32_t)(t) << 8) + ((uint32_t)(t) << 6))
+#define PLANE_ROWS(h) (((h) << 2) + (h))
+#elif NB_BPP == 4 && NB_LINE_BYTES == 304
+#define LINE_OFF(l) (((l) << 8) + ((l) << 5) + ((l) << 4))
+#define TILE_OFF(t) ((uint32_t)(t) << 8)
+#define PLANE_ROWS(h) ((h) << 2)
+#else
+#error add LINE_OFF/TILE_OFF/PLANE_ROWS for this plane count and line size
 #endif
-/* Byte offset of buffer (line, word), by shifts: 380 = 256 + 64 + 32 + 16 + 8 + 4. */
+
+/* Byte offset of buffer (line, word); word may be negative. */
 static inline int32_t buf_off(int16_t line, int16_t word) {
   int32_t l = line;
-  return (l << 8) + (l << 6) + (l << 5) + (l << 4) + (l << 3) + (l << 2) + (int32_t)(word << 1);
+  return LINE_OFF(l) + (int32_t)(word << 1);
 }
 
 bool scene_init(void) {
@@ -111,7 +123,7 @@ int16_t nb_hw_column(int16_t col, int16_t from, int16_t to, int16_t res) {
         setup = true;
       }
       *st = t;
-      uint32_t ofs = ((uint32_t)t << 8) + ((uint32_t)t << 6); // t * 320
+      uint32_t ofs = TILE_OFF(t);
       BLIT_WAIT_INLINE();
       custom.bltapt = (APTR)(stage_bank + ofs);
       custom.bltdpt = (APTR)dst;
@@ -211,7 +223,7 @@ void bob_draw(uint16_t id, int16_t wx, int16_t wy) {
   uint8_t *dst = bg_data + buf_off(y, bword);
   uint16_t smod = (uint16_t)((w - words) << 1);
   uint16_t dmod = (uint16_t)(NB_STRIDE - (words << 1));
-  int16_t rows = (int16_t)((h << 2) + h); // * NB_BPP
+  int16_t rows = (int16_t)PLANE_ROWS(h);
   BLIT_WAIT_INLINE();
   custom.bltcon0 = (uint16_t)((shift << 12) | SRCA | SRCB | SRCC | DEST | 0xca);
   custom.bltcon1 = (uint16_t)(shift << 12);

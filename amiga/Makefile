@@ -18,6 +18,14 @@ build/defs.stamp: FORCE
 FORCE:
 
 .DEFAULT_GOAL := all
+
+# Regenerate the stage and sprite data from the ROMs: `make assets COLOURS=16`
+# (or 32). Needs ../roms and the saved states under ../out (see ../README.md).
+COLOURS ?= 32
+PY ?= python3 -I
+assets:
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build $(COLOURS)
+	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build 500
 all: $(EXE)
 	mkdir -p build/s
 	echo sys:oscar > build/s/startup-sequence
@@ -38,4 +46,4 @@ run: all
 clean:
 	rm -f build/*.o $(EXE)
 
-.PHONY: all run clean
+.PHONY: all run clean assets

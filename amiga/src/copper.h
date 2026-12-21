@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "common.h"
+
 // 256x240 centred in the PAL lowres frame. DDFSTRT is one word early ($40, not
 // $48) so the display fetches an extra pre-fetch word for fine scrolling, the
 // same scheme as eloquent-inmates ($30 for its 320px display).
@@ -14,7 +16,7 @@
 #define DDFSTOP_VALUE 0x00c0
 #define FETCH_WORDS 17
 #define FETCH_BYTES (FETCH_WORDS * 2)
-#define BPLCON0_VALUE 0x5200 // 5 planes, colour
+#define BPLCON0_VALUE ((NB_BPP << 12) | 0x0200) // plane count, colour
 
 // Word indices of the values the scroll update pokes.
 #define COP_BPLCON1 11

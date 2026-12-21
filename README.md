@@ -39,5 +39,9 @@ python3 -I amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga
 cd amiga && make run
 ```
 
+Once the saved states exist, `make assets COLOURS=16` (or `32`) in `amiga/`
+re-runs the two converters; the plane count follows the converted stage.
+`tools/bench.sh` times the gameplay replay in fs-uae.
+
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

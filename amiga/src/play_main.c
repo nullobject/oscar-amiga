@@ -10,13 +10,15 @@
  *   Joystick Port 2: Directions, Button 1 = Fire, Button 2 = Jump (or Up+Fire)
  *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
  *             Return / C / Right Alt = Select Weapon, 1 = Restart,
- *             F1-F8 = Jump to Stage 1-8, Esc / LMB = Quit
+ *             F1-F8 = Jump to Stage 1-8, M = Mute, I = Toggle Invincibility,
+ *             Esc / LMB = Quit
  *
  * Build flags:
  *   -DAUTOPLAY         drive stage with autopilot for automated testing
  *   -DBENCH            run 550 pictures (1100 game ticks) with autopilot, write play_result.txt and exit
  *   -DTEST_ALL_STAGES  load and run every stage 1..8 (60 pictures each), log RAM & sprites to play_result.txt
  *   -DSTART_STAGE=n    start directly on stage n (1..8)
+ *   -DINVINCIBLE       start with arcade invincibility DIP switch enabled (toggleable live with I)
  *   -DFREEZE=n         stop after n game ticks (for screenshot capture)
  */
 #include <clib/exec_protos.h>
@@ -83,7 +85,12 @@ uint32_t clock_tick(void) {
 
 /* ---- Direct Amiga keyboard (CIAA) + Joystick Port 2 polling (interrupts off) ---- */
 static uint8_t key_state[128];
-static uint8_t want_quit, want_restart, want_stage, want_mute;
+static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible;
+#if defined(BENCH) || defined(AUTOPLAY) || defined(TEST_ALL_STAGES) || defined(INVINCIBLE)
+static uint8_t invincible_on = 1;
+#else
+static uint8_t invincible_on = 0;
+#endif
 
 static void poll_keyboard(void) {
   volatile uint8_t *ciaa_sdr = (volatile uint8_t *)0xbfec01;
@@ -109,6 +116,7 @@ static void poll_keyboard(void) {
       if (code == 0x45) want_quit = 1;                                           /* Esc */
       if (code == 0x01) want_restart = 1;                                        /* 1 */
       if (code == 0x37) want_mute = 1;                                           /* M */
+      if (code == 0x17) want_invincible = 1;                                     /* I */
       if (code >= 0x50 && code <= 0x57) want_stage = (uint8_t)(code - 0x50 + 1); /* F1-F8 */
     }
   }
@@ -150,6 +158,12 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
     if (want_mute) {
       want_mute = 0;
       audio_toggle_mute();
+    }
+    if (want_invincible) {
+      want_invincible = 0;
+      invincible_on ^= 1;
+      oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
+      audio_play(0x21);
     }
     if (allow_skip && (any_start_pressed() || want_stage)) break;
     f++;
@@ -248,7 +262,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
   oscar_stage_bank = stage.rom_bank;
   oscar_live_nocopy = 1;
   oscar_dsw0 = 0x7F;
-  oscar_dsw1 = 0xBF;
+  oscar_dsw1 = invincible_on ? 0xBF : 0xFF; /* bit 6 low = arcade invincibility DIP */
   oscar_in0 = oscar_in1 = 0xFF;
   oscar_in2 = 0x7F;
   oscar_idle_override = -1;
@@ -451,6 +465,12 @@ int main(void) {
     if (want_mute) {
       want_mute = 0;
       audio_toggle_mute();
+    }
+    if (want_invincible) {
+      want_invincible = 0;
+      invincible_on ^= 1;
+      oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
+      audio_play(0x21);
     }
     if (want_restart) {
       want_restart = 0;

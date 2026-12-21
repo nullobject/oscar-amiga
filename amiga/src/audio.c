@@ -1,4 +1,4 @@
-/* 4-channel Amiga Paula procedural SFX engine (interrupt-free, ~10 KB Chip RAM).
+/* 4-channel Amiga Paula procedural SFX engine (interrupt-free, ~5 KB Chip RAM).
  *
  * Uses the classic Paula hardware one-shot silence-loop technique: when a sound
  * starts on a channel, DMA is enabled for the sample; on the next raster/picture
@@ -42,21 +42,21 @@ struct SfxDef {
   uint16_t bytes;  /* length in bytes (even) */
 };
 
-/* Total Chip RAM: 4 (silence) + 512 + 1024 + 768 + 512 + 1536 + 2560 + 1024 + 256 + 2048 = 10244 B */
+/* Total Chip RAM: 4 (silence) + 256 + 512 + 384 + 256 + 768 + 1280 + 512 + 128 + 1024 = 5124 B */
 static const uint16_t sfx_lens[SFX_COUNT] = {
-  512,  /* SFX_SHOT */
-  1024, /* SFX_MISSILE */
-  768,  /* SFX_JUMP */
-  512,  /* SFX_HIT */
-  1536, /* SFX_EXPL_SM */
-  2560, /* SFX_EXPL_LG */
-  1024, /* SFX_PICKUP */
-  256,  /* SFX_MENU */
-  2048  /* SFX_FANFARE */
+  256,  /* SFX_SHOT */
+  512,  /* SFX_MISSILE */
+  384,  /* SFX_JUMP */
+  256,  /* SFX_HIT */
+  768,  /* SFX_EXPL_SM */
+  1280, /* SFX_EXPL_LG */
+  512,  /* SFX_PICKUP */
+  128,  /* SFX_MENU */
+  1024  /* SFX_FANFARE */
 };
 
 #define SILENCE_BYTES 4
-#define AUDIO_CHIP_BYTES (SILENCE_BYTES + 512 + 1024 + 768 + 512 + 1536 + 2560 + 1024 + 256 + 2048)
+#define AUDIO_CHIP_BYTES (SILENCE_BYTES + 256 + 512 + 384 + 256 + 768 + 1280 + 512 + 128 + 1024)
 
 static int8_t *sample_buf;
 static struct SfxDef sfx[SFX_COUNT];
@@ -89,7 +89,7 @@ static void synth_samples(void) {
     uint16_t n = sfx[SFX_SHOT].bytes;
     uint16_t ph = 0;
     for (uint16_t i = 0; i < n; i++) {
-      uint16_t freq = (uint16_t)(520 - ((uint32_t)i * 360) / n);
+      uint16_t freq = (uint16_t)((520 - ((uint32_t)i * 360) / n) * 2);
       ph = (uint16_t)(ph + freq);
       int16_t env = (int16_t)(112 - ((uint32_t)i * 112) / n);
       int16_t v = (ph & 0x8000U) ? env : -env;
@@ -104,7 +104,7 @@ static void synth_samples(void) {
     uint16_t rng = 0xACE1U, ph = 0;
     int16_t lp = 0;
     for (uint16_t i = 0; i < n; i++) {
-      uint16_t freq = (uint16_t)(180 - ((uint32_t)i * 110) / n);
+      uint16_t freq = (uint16_t)((180 - ((uint32_t)i * 110) / n) * 2);
       ph = (uint16_t)(ph + freq);
       int16_t env = (int16_t)(115 - ((uint32_t)i * 115) / n);
       int16_t nz = (int16_t)((int8_t)(lfsr_step(&rng) & 0xFF));
@@ -123,7 +123,7 @@ static void synth_samples(void) {
     uint16_t n = sfx[SFX_JUMP].bytes;
     uint16_t ph = 0;
     for (uint16_t i = 0; i < n; i++) {
-      uint16_t freq = (uint16_t)(140 + ((uint32_t)i * 340) / n);
+      uint16_t freq = (uint16_t)((140 + ((uint32_t)i * 340) / n) * 2);
       ph = (uint16_t)(ph + freq);
       int16_t env = (int16_t)(96 - ((uint32_t)i * 80) / n);
       /* 25% duty pulse sounds classic 80s arcade */
@@ -138,8 +138,8 @@ static void synth_samples(void) {
     uint16_t n = sfx[SFX_HIT].bytes;
     uint16_t p1 = 0, p2 = 0;
     for (uint16_t i = 0; i < n; i++) {
-      p1 = (uint16_t)(p1 + 780);
-      p2 = (uint16_t)(p2 + 1237);
+      p1 = (uint16_t)(p1 + 1560);
+      p2 = (uint16_t)(p2 + 2474);
       int16_t env = (int16_t)(120 - ((uint32_t)i * 120) / n);
       int16_t w = ((p1 ^ p2) & 0x8000U) ? env : -env;
       p[i] = (int8_t)w;
@@ -170,8 +170,8 @@ static void synth_samples(void) {
     for (uint16_t i = 0; i < n; i++) {
       uint16_t rem = (uint16_t)(n - i);
       int16_t env = (int16_t)(((uint32_t)rem * rem * 126) / ((uint32_t)n * n));
-      if (i < 128) env = 126;
-      ph = (uint16_t)(ph + 64);
+      if (i < 64) env = 126;
+      ph = (uint16_t)(ph + 128);
       int16_t nz = (int16_t)((int8_t)(lfsr_step(&rng) & 0xFF));
       lp = (int16_t)((lp * 3 + nz) >> 2);
       int16_t sub = (ph & 0x8000U) ? 48 : -48;
@@ -191,7 +191,7 @@ static void synth_samples(void) {
     for (uint16_t i = 0; i < n; i++) {
       uint8_t step = (uint8_t)((i * 3) / n);
       if (step > 2) step = 2;
-      ph = (uint16_t)(ph + notes[step]);
+      ph = (uint16_t)(ph + notes[step] * 2);
       int16_t env = (int16_t)(108 - ((uint32_t)i * 70) / n);
       int16_t v = (ph & 0x8000U) ? env : -env;
       p[i] = (int8_t)v;
@@ -204,7 +204,7 @@ static void synth_samples(void) {
     uint16_t n = sfx[SFX_MENU].bytes;
     uint16_t ph = 0;
     for (uint16_t i = 0; i < n; i++) {
-      ph = (uint16_t)(ph + 880);
+      ph = (uint16_t)(ph + 1760);
       int16_t env = (int16_t)(96 - ((uint32_t)i * 96) / n);
       p[i] = (int8_t)((ph & 0x8000U) ? env : -env);
     }
@@ -219,7 +219,7 @@ static void synth_samples(void) {
     for (uint16_t i = 0; i < n; i++) {
       uint8_t step = (uint8_t)((i * 4) / n);
       if (step > 3) step = 3;
-      ph = (uint16_t)(ph + notes[step]);
+      ph = (uint16_t)(ph + notes[step] * 2);
       int16_t env = (int16_t)(112 - ((uint32_t)i * 64) / n);
       p[i] = (int8_t)(((ph & 0xC000U) == 0) ? env : -env / 2);
     }
@@ -296,7 +296,7 @@ static void start_sfx(enum SfxId id, uint16_t period, uint16_t vol, uint8_t dur_
 
   custom.aud[best].ac_ptr = (UWORD *)(sample_buf + sfx[id].offset);
   custom.aud[best].ac_len = (UWORD)(sfx[id].bytes >> 1);
-  custom.aud[best].ac_per = (UWORD)period;
+  custom.aud[best].ac_per = (UWORD)(period << 1);
   custom.aud[best].ac_vol = (UWORD)vol;
   custom.dmacon = (UWORD)(DMAF_SETCLR | bit);
 

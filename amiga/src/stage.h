@@ -23,7 +23,7 @@ struct Stage {
   uint16_t w, h;                 // the map, in tiles
   uint16_t num_tiles, num_front, num_bobs;
   const uint16_t *map;           // w x h tile ids, row-major
-  const uint16_t *front;         // w x h front ids (0 = none)
+  uint16_t *front;               // w x (h+1) front ids (0 = none; trailing zero row for in-place front_map)
   const uint16_t *front_tab;     // per front id: its tile
   const struct BobDef *bobs_tab;
   const uint16_t *pal;           // 32 colours

@@ -396,7 +396,7 @@ _oscar_in1:               dc.b    $FF
 _oscar_in2:               dc.b    $7F
 _oscar_vblank:            dc.b    $00
 _oscar_dsw0:              dc.b    $7F
-_oscar_dsw1:              dc.b    $BF
+_oscar_dsw1:              dc.b    $FF
 _oscar_last_sound:        dc.b    $00
 _oscar_snd_wr:            dc.b    $00
 _oscar_snd_q:             dcb.b   16,0

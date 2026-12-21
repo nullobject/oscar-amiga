@@ -119,7 +119,7 @@ void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
   draw_str(scr, 5, 19, "CTRL / Z    : FIRE  ", 0);
   draw_str(scr, 5, 20, "SPACE / X   : JUMP  ", 0);
   draw_str(scr, 5, 21, "RETURN / C  : WEAPON", 0);
-  draw_centered(scr, 23, "F1-F8: STAGE   M: MUTE", 2);
+  draw_centered(scr, 23, "F1-F8:STG  M:MUTE  I:INVINC", 2);
   draw_centered(scr, 26, "1987 DATA EAST / OCS", 1);
 
   scene_flip();

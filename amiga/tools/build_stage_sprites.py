@@ -22,6 +22,7 @@ Writes:
   Also updates ../hud.font, ../hudfont.h, ../hudfont.inc via hudconv.
 """
 import sys, os, struct, json, pickle
+from collections import Counter
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
 from oscar_emu import Oscar, W_RGB
@@ -30,7 +31,7 @@ sys.path.insert(0, HERE)
 from hudconv import HudRecorder
 import numpy as np
 
-def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col):
+def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col, counts=None):
     spr = np.frombuffer(m.sprbuf, '>u2')
     lim = int(m.ram[0x40]) << 2
     if lim == 0 or lim > 0x400: lim = 0x400
@@ -42,17 +43,26 @@ def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col):
         col = d2 >> 12
         fx, fy = (1 if d0 & 0x2000 else 0), (1 if d0 & 0x4000 else 0)
         h = 1 << ((d0 & 0x1800) >> 11); w = 1 << ((d0 & 0x0600) >> 9)
-        # Detect consecutive w=1, h=2 horizontal pairs (entry 0 right at x0, entry 1 left at x0-16)
+        # Detect consecutive w=1, h=2 horizontal pairs in EITHER order:
+        #   dx_raw == 16  -> entry 0 right (c0), entry 1 left (c1)
+        #   dx_raw == 496 -> entry 0 left (c1), entry 1 right (c0)
         if w == 1 and h == 2 and offs + 4 < lim:
             d0b = int(spr[offs + 4])
             if d0b == d0:
                 d2b = int(spr[offs + 6])
-                if (d2b >> 12) == col and (((d2b & 0x1FF) - (d2 & 0x1FF)) & 0x1FF) == 16:
-                    c0 = (int(spr[offs + 1]) & 0x7FE) % 2048
-                    c1 = (int(spr[offs + 5]) & 0x7FE) % 2048
+                dx_raw = ((d2b & 0x1FF) - (d2 & 0x1FF)) & 0x1FF
+                if (d2b >> 12) == col and dx_raw in (16, 496):
+                    if dx_raw == 16:
+                        c0 = (int(spr[offs + 1]) & 0x7FE) % 2048
+                        c1 = (int(spr[offs + 5]) & 0x7FE) % 2048
+                    else:
+                        c1 = (int(spr[offs + 1]) & 0x7FE) % 2048
+                        c0 = (int(spr[offs + 5]) & 0x7FE) % 2048
                     if (m.sprites[c0].any() or m.sprites[(c0 + 1) % 2048].any() or
                             m.sprites[c1].any() or m.sprites[(c1 + 1) % 2048].any()):
-                        wide_set.add((c0, c1, col, fx, fy))
+                        item = (c0, c1, col, fx, fy)
+                        wide_set.add(item)
+                        if counts is not None: counts[('w', item)] += 1
                         codes_by_col.add((c0, col))
                         codes_by_col.add((c1, col))
                     offs += 8
@@ -64,7 +74,9 @@ def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col):
                     cd0 = (code & ~1) % 2048
                     cd1 = (cd0 + 1) % 2048
                     if m.sprites[cd0].any() or m.sprites[cd1].any():
-                        tall_set.add((cd0, col, fx, fy))
+                        item = (cd0, col, fx, fy)
+                        tall_set.add(item)
+                        if counts is not None: counts[('t', item)] += 1
                         codes_by_col.add((cd0, col))
                 else:
                     code &= ~(h - 1)
@@ -73,7 +85,9 @@ def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col):
                     for y in range(h):
                         cd = (code - y * incy) % 2048
                         if m.sprites[cd].any():
-                            cells_set.add((cd, col, fx, fy))
+                            item = (cd, col, fx, fy)
+                            cells_set.add(item)
+                            if counts is not None: counts[('c', item)] += 1
                             codes_by_col.add((cd, col))
             offs += 4
 
@@ -121,32 +135,42 @@ def main():
     tall_cells = set()    # (even_code, col, fx, fy) for unpaired h == 2 (16x32)
     wide_cells = set()    # (c0_right, c1_left, col, fx, fy) for paired h == 2 (32x32)
     codes_by_col = set()  # (code, col)
+    counts = Counter()    # ('c'|'t'|'w', item) -> observation count (keeps true colour over 1-frame hit flashes)
+    boss_dir10_c, boss_dir10_t, boss_dir10_w = set(), set(), set()
 
-    # 1. Full autopilot playthrough of the stage (from true stage start when available, all weapons, helpers, shield)
-    for pat in range(4):
+    # 1. Full autopilot playthrough of the stage (all GUN kinds, GRENADE, MISSILE, helpers, shield, left/right/crouch)
+    for pat in range(6):
         m.restore(start_blob); m.dsw1 = 0xBF
         if pat == 1:
-            m.ram[0x94] = 1  # weapon kind 1
-            m.ram[0x95] = 2  # 2 helpers
-            m.ram[0x96] = 4  # shield
+            m.ram[0x94] = 1     # weapon kind 1 (wave/spread)
+            m.ram[0x93] = 0x0A  # GRENADE secondary weapon (bits 3,1=1, bits 2,0=0)
+            m.ram[0x95] = 2     # 2 helpers
+            m.ram[0x96] = 4     # shield
             m.ram[0x97] = 5
         elif pat == 2:
-            m.ram[0x94] = 2  # weapon kind 2
-            m.ram[0x95] = 3  # 3 helpers
+            m.ram[0x94] = 2     # weapon kind 2 (laser)
+            m.ram[0x93] = 0x0F  # MISSILE secondary weapon (bits 3,2,1,0=1)
+            m.ram[0x95] = 3     # 3 helpers
         elif pat == 3:
             m.ram[0x94] = 0
-            # also crouch, walk left, jump, fire
-        nfr = 1800 if pat == 0 else 600
+            m.ram[0x93] = 0x0F  # MISSILE firing both left & right + crouching!
+        elif pat == 4:
+            m.ram[0x94] = 0
+            m.ram[0x93] = 0x0A  # GRENADE firing both left & right!
+        elif pat == 5:
+            m.ram[0x94] = 0
+            m.ram[0x92] = 2  # JUMP upgrade + walking right/left
+        nfr = 1800 if pat == 0 else (360 if pat in (3, 4, 5) else 500)
         for i in range(nfr):
-            if pat == 3:
-                bits = (0x04 if (i // 40) % 2 else 0x08) | (0x02 if (i % 50) < 10 else 0) | (0x10 if i % 4 < 2 else 0) | (0x20 if i % 45 < 10 else 0)
+            if pat in (3, 4):
+                bits = (0x04 if (i // 40) % 2 else 0x08) | (0x02 if (i % 60) < 10 else 0) | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 45 < 10 else 0)
             elif stage >= 5:
                 bits = (0x04 if (i // 80) % 2 else 0x08) | 0x01 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 40 < 12 else 0)
             else:
                 bits = 0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0)
             m.in0 = 0xFF ^ bits
             m.run_frame()
-            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 2. Spawn every enemy type that appears on this stage (spawn_lists + spawn_timed + boss special) + pickups + death anims!
     spaces = A.load_syms(os.path.join(HERE, '..', '..', 'disasm', 'oscar.sym'))
@@ -183,32 +207,50 @@ def main():
                 cells.add((cd, 5, 0, 0))
                 codes_by_col.add((cd, 5))
 
+    GIANT_BOSSES = {0x0F, 0x21, 0x24, 0x25}
     for ty in sorted(stage_types):
         if ty >= 44: continue
-        # Live run of enemy type
+        # Live run of enemy type facing BOTH right (dir_bit=0x00) and left (dir_bit=0x10), centered on-screen!
+        fl_base = first_fl.get(ty, 0x80)
+        for dir_bit in (0x00, 0x10):
+            m.restore(blob); m.dsw1 = 0xBF
+            b = 0x02D6 + 30 * 16
+            for j in range(30): m.ram[b + j] = 0
+            fl = (fl_base & 0xE0) | dir_bit | 0x80
+            m.ram[b] = fl; m.ram[b + 1] = ty; m.ram[b + 2] = fl_base & 0x0F
+            y = ((m.ram[0x1E] << 8) | m.ram[0x1F])
+            sx_cur = (m.ram[0x87] << 8) | m.ram[0x88]
+            x = sx_cur + (160 if dir_bit == 0x00 else 96)
+            m.ram[b + 3], m.ram[b + 4] = (y >> 8) & 255, y & 255
+            m.ram[b + 6], m.ram[b + 7] = (x >> 8) & 255, x & 255
+            if ty in GIANT_BOSSES and dir_bit == 0x10:
+                tc, tt, tw = set(), set(), set()
+                for i in range(80):
+                    m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
+                    m.run_frame()
+                    collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+                boss_dir10_c |= (tc - cells)
+                boss_dir10_t |= (tt - tall_cells)
+                boss_dir10_w |= (tw - wide_cells)
+                cells |= tc; tall_cells |= tt; wide_cells |= tw
+            else:
+                for i in range(80):
+                    m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
+                    m.run_frame()
+                    collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+        # Dying anim of enemy type
         m.restore(blob); m.dsw1 = 0xBF
         b = 0x02D6 + 30 * 16
         for j in range(30): m.ram[b + j] = 0
-        fl = first_fl.get(ty, 0x80)
-        m.ram[b] = (fl & 0xF0) | 0x80; m.ram[b + 1] = ty; m.ram[b + 2] = fl & 0x0F
-        y = ((m.ram[0x1E] << 8) | m.ram[0x1F]) + 32
-        x = ((m.ram[0x21] << 8) | m.ram[0x22]) + 72
-        m.ram[b + 3], m.ram[b + 4] = (y >> 8) & 255, y & 255
-        m.ram[b + 6], m.ram[b + 7] = (x >> 8) & 255, x & 255
-        for i in range(90):
-            m.in0 = 0xFF ^ (0x10 if i % 8 < 4 else 0)
-            m.run_frame()
-            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col)
-        # Dying anim of enemy type
-        m.restore(blob); m.dsw1 = 0xBF
-        for j in range(30): m.ram[b + j] = 0
         m.ram[b] = 0xC0; m.ram[b + 1] = ty; m.ram[b + 22] = 1
+        y = ((m.ram[0x1E] << 8) | m.ram[0x1F]) + 16
+        x = ((m.ram[0x21] << 8) | m.ram[0x22]) + 72
         m.ram[b + 3], m.ram[b + 4] = (y >> 8) & 255, y & 255
         m.ram[b + 6], m.ram[b + 7] = (x >> 8) & 255, x & 255
         for i in range(40):
             m.in0 = 0xFF
             m.run_frame()
-            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 3. All 8 pickups (flags = 0x84, byte 2 = 1..8)
     for pk in range(1, 9):
@@ -223,7 +265,7 @@ def main():
         for i in range(16):
             m.in0 = 0xFF
             m.run_frame()
-            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 4. Player death animation
     m.restore(blob); m.dsw1 = 0xBF
@@ -231,7 +273,7 @@ def main():
     for i in range(90):
         m.in0 = 0xFF
         m.run_frame()
-        collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col)
+        collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 4b. Stage end boss arena warp (triggers spawn_stage_special_tab with flags=0x81)
     BOSS_ARENA = {
@@ -258,7 +300,7 @@ def main():
             m.ram[0x42] = 3
             m.in0 = 0xFF ^ (0x10 if i % 4 < 2 else 0) ^ (0x20 if i % 35 < 10 else 0)
             m.run_frame()
-            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col)
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
     if stage == 0:
         # Ensure any static enemy_20 sprite codes ($280..$2AD) not already covered by wide_cells are present
         wide_covered = set()
@@ -270,83 +312,160 @@ def main():
                 tall_cells.add((cd, 5, 0, 0))
                 codes_by_col.add((cd, 5))
 
-    # 5. Mirror flipx ONLY for directional player/enemy sprites (not explosions, sparks, pickups, or large bosses)
-    #    Only mirror codes < 0x100 (regular enemies/player) that were seen with fy==0.
-    #    Drop tall_cells that are already covered by wide_cells in the same (col, fx, fy) to avoid duplicate Chip RAM!
+    # 5. Keep all genuinely observed sprites (both directions already exercised in steps 1-2!).
+    #    Mirror flipx ONLY for player/basic sprites (cd < 0x80) and only if not already covered by wide_cells.
+    #    Never drop genuinely observed unpaired tall_cells so reversed-order / dying sprites never disappear!
+    #    Also deduplicate redundant secondary colour-flash variants on non-pickup sprites if needed to keep Chip RAM compact.
     mirrored = set(cells)
     for cd, col, fx, fy in cells:
-        if cd < 0x100 and fy == 0:
+        if cd < 0x80 and fy == 0:
             mirrored.add((cd, col, 1 - fx, fy))
     cells = mirrored
     mirrored_wide = set(wide_cells)
     for c0, c1, col, fx, fy in wide_cells:
-        if c0 < 0x100 and c1 < 0x100 and fy == 0:
+        if c0 < 0x80 and c1 < 0x80 and fy == 0:
             mirrored_wide.add((c1, c0, col, 1 - fx, fy))
     wide_cells = mirrored_wide
+    # Drop tall_cells whose (code, fx, fy) is already covered by wide_cells (both pair orders now match wide_ofs!)
     wide_cov = set()
     for c0, c1, col, fx, fy in wide_cells:
-        wide_cov.add((c0, col, fx, fy))
-        wide_cov.add((c1, col, fx, fy))
+        wide_cov.add((c0, fx, fy))
+        wide_cov.add((c1, fx, fy))
     mirrored_tall = set()
     for cd, col, fx, fy in tall_cells:
-        if (cd, col, fx, fy) not in wide_cov:
+        if (cd, fx, fy) not in wide_cov:
             mirrored_tall.add((cd, col, fx, fy))
-        if cd < 0x100 and fy == 0 and (cd, col, 1 - fx, fy) not in wide_cov:
+        if cd < 0x80 and fy == 0 and (cd, 1 - fx, fy) not in wide_cov:
             mirrored_tall.add((cd, col, 1 - fx, fy))
     tall_cells = mirrored_tall
 
-    # 6. Convert each 16x16 cell, 16x32 tall pair, and 32x32 wide pair to trimmed Amiga bobs
-    bobs = []       # list of (piece_array)
-    bob_index = {}  # (shape, bytes) -> bob_id
-    by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
-    by_tall = {}    # even_code -> list of (col, fx, fy, tx, ty, bob_id)
-    by_wide = {}    # c0 -> list of (c1, col, fx, fy, tx, ty, bob_id)
+    # Keep the MOST FREQUENT primary colour per (code, fx, fy) for enemy/effect sprites (discarding 1-frame hit flashes)
+    # while sprites_asm.s falls back cleanly to the matching (fx, fy) orientation!
+    def prune_flash_cols(s, kind):
+        seen = {}
+        out = set()
+        for item in sorted(s, key=lambda it: (-counts.get((kind, it), 0), it)):
+            if kind == 'w':
+                c0, c1, col, fx, fy = item
+                key = (c0, c1, fx, fy)
+                if c0 < 0x60 or key not in seen:
+                    seen[key] = col
+                    out.add(item)
+            else:
+                cd, col, fx, fy = item
+                key = (cd, fx, fy)
+                if cd < 0xC0 or key not in seen:
+                    seen[key] = col
+                    out.add(item)
+        return out
 
-    def add_bob_img(t, col, fx, fy, pre_flipped=False):
-        if not pre_flipped:
-            if fx: t = t[:, ::-1]
-            if fy: t = t[::-1, :]
-        lut = np.array([0] + [nearest(int(pal_raw[col * 16 + p])) for p in range(1, 16)], np.uint8)
-        img = lut[t]
-        if not img.any(): return None
-        ys = np.nonzero(img.any(axis=1))[0]
-        xs = np.nonzero(img.any(axis=0))[0]
-        tx, ty = min(int(xs[0]), 15), int(ys[0])
-        piece = img[ty:int(ys[-1]) + 1, tx:int(xs[-1]) + 1]
-        padw = -piece.shape[1] % 16
-        if padw > 0:
-            piece = np.pad(piece, ((0, 0), (0, padw)))
-        k = (piece.shape, piece.tobytes())
-        if k not in bob_index:
-            bob_index[k] = len(bobs)
-            bobs.append(piece.copy())
-        return (tx, ty, bob_index[k])
+    cells = prune_flash_cols(cells, 'c')
+    tall_cells = prune_flash_cols(tall_cells, 't')
+    wide_cells = prune_flash_cols(wide_cells, 'w')
 
-    for cd, col, fx, fy in sorted(cells):
-        res = add_bob_img(m.sprites[cd], col, fx, fy)
-        if res is not None:
-            tx, ty, bid = res
-            by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+    # 6. Convert each 16x16 cell, 16x32 tall pair, and 32x32 wide pair to trimmed Amiga bobs.
+    #    Check 1 MB Chip-only budget (stage.bank + front.bank + bobs.bank + ~46 KB any <= 330 KB);
+    #    only on the two giant Boss Rush stages (Stage 5 & Stage 8) alias fy=1 explosions and
+    #    giant-boss opposite-facing variants to their primary bob in spr.lut (0 missing sprites!).
+    fixed_chip = 0
+    for fn in ('stage.bank', 'front.bank'):
+        fp = os.path.join(outdir, fn)
+        if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
+    BOB_BUDGET = max(120000, 330000 - fixed_chip - 46000)
 
-    for cd, col, fx, fy in sorted(tall_cells):
-        t32 = np.vstack([m.sprites[cd], m.sprites[(cd + 1) % 2048]])
-        res = add_bob_img(t32, col, fx, fy)
-        if res is not None:
-            tx, ty, bid = res
-            by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+    def build_bobs(alias_fy1=False, alias_boss_dir10=False):
+        bobs = []       # list of (piece_array)
+        bob_index = {}  # (shape, bytes) -> bob_id
+        by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
+        by_tall = {}    # even_code -> list of (col, fx, fy, tx, ty, bob_id)
+        by_wide = {}    # c0 -> list of (c1, col, fx, fy, tx, ty, bob_id)
 
-    for c0, c1, col, fx, fy in sorted(wide_cells):
-        r32 = np.vstack([m.sprites[c0], m.sprites[(c0 + 1) % 2048]])
-        l32 = np.vstack([m.sprites[c1], m.sprites[(c1 + 1) % 2048]])
-        if fx:
-            r32 = r32[:, ::-1]; l32 = l32[:, ::-1]
-        if fy:
-            r32 = r32[::-1, :]; l32 = l32[::-1, :]
-        w32 = np.hstack([l32, r32])
-        res = add_bob_img(w32, col, fx, fy, pre_flipped=True)
-        if res is not None:
-            tx, ty, bid = res
-            by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
+        def add_bob_img(t, col, fx, fy, pre_flipped=False):
+            if not pre_flipped:
+                if fx: t = t[:, ::-1]
+                if fy: t = t[::-1, :]
+            lut = np.array([0] + [nearest(int(pal_raw[col * 16 + p])) for p in range(1, 16)], np.uint8)
+            img = lut[t]
+            if not img.any(): return None
+            ys = np.nonzero(img.any(axis=1))[0]
+            xs = np.nonzero(img.any(axis=0))[0]
+            tx, ty = min(int(xs[0]), 15), int(ys[0])
+            piece = img[ty:int(ys[-1]) + 1, tx:int(xs[-1]) + 1]
+            padw = -piece.shape[1] % 16
+            if padw > 0:
+                piece = np.pad(piece, ((0, 0), (0, padw)))
+            k = (piece.shape, piece.tobytes())
+            if k not in bob_index:
+                bob_index[k] = len(bobs)
+                bobs.append(piece.copy())
+            return (tx, ty, bob_index[k])
+
+        c_res = {}
+        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in boss_dir10_c, it)):
+            if alias_fy1 and fy == 1 and (cd, fx, 0) in c_res:
+                tx, ty, bid = c_res[(cd, fx, 0)]
+                by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+                continue
+            if alias_boss_dir10 and (cd, col, fx, fy) in boss_dir10_c and (cd, 1 - fx, fy) in c_res:
+                tx, ty, bid = c_res[(cd, 1 - fx, fy)]
+                by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+                continue
+            res = add_bob_img(m.sprites[cd], col, fx, fy)
+            if res is not None:
+                tx, ty, bid = res
+                c_res.setdefault((cd, fx, fy), res)
+                by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+
+        t_res = {}
+        for cd, col, fx, fy in sorted(tall_cells, key=lambda it: (it[3], it in boss_dir10_t, it)):
+            if alias_fy1 and fy == 1 and (cd, fx, 0) in t_res:
+                tx, ty, bid = t_res[(cd, fx, 0)]
+                by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+                continue
+            if alias_boss_dir10 and (cd, col, fx, fy) in boss_dir10_t and (cd, 1 - fx, fy) in t_res:
+                tx, ty, bid = t_res[(cd, 1 - fx, fy)]
+                by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+                continue
+            t32 = np.vstack([m.sprites[cd], m.sprites[(cd + 1) % 2048]])
+            res = add_bob_img(t32, col, fx, fy)
+            if res is not None:
+                tx, ty, bid = res
+                t_res.setdefault((cd, fx, fy), res)
+                by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+
+        w_res = {}
+        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it in boss_dir10_w, it)):
+            if alias_fy1 and fy == 1 and (c0, c1, fx, 0) in w_res:
+                tx, ty, bid = w_res[(c0, c1, fx, 0)]
+                by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
+                continue
+            if alias_boss_dir10 and (c0, c1, col, fx, fy) in boss_dir10_w:
+                twin = w_res.get((c1, c0, 1 - fx, fy)) or w_res.get((c0, c1, 1 - fx, fy))
+                if twin is not None:
+                    tx, ty, bid = twin
+                    by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
+                    continue
+            r32 = np.vstack([m.sprites[c0], m.sprites[(c0 + 1) % 2048]])
+            l32 = np.vstack([m.sprites[c1], m.sprites[(c1 + 1) % 2048]])
+            if fx:
+                r32 = r32[:, ::-1]; l32 = l32[:, ::-1]
+            if fy:
+                r32 = r32[::-1, :]; l32 = l32[::-1, :]
+            w32 = np.hstack([l32, r32])
+            res = add_bob_img(w32, col, fx, fy, pre_flipped=True)
+            if res is not None:
+                tx, ty, bid = res
+                w_res.setdefault((c0, c1, fx, fy), res)
+                by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
+
+        bank_sz = sum((b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2 for b in bobs)
+        return bobs, by_code, by_tall, by_wide, bank_sz
+
+    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False)
+    if bank_sz > BOB_BUDGET:
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False)
+    if bank_sz > BOB_BUDGET:
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True)
 
     # Encode bobs.bank and bobs.tab (supports both ww=1 and ww=2!)
     bank = bytearray(); tab = bytearray()

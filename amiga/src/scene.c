@@ -320,15 +320,14 @@ bool scene_stage(const struct Stage *s) {
   win_rows = ring ? RING_ROWS : (int16_t)s->h;
   column_rows = (uint16_t)((ring ? RING_LINES + COPY_LINES : win_rows * TILE_SIZE) * NB_BPP);
   map_row_bytes = (int32_t)s->w * 2;
-  const uint32_t cells = (uint32_t)(s->h + 1) * s->w;
-  stage_mem_bytes = (uint32_t)s->num_bobs * sizeof(struct BobInfo) + (uint32_t)s->num_front * sizeof(struct FrontPtrs) + cells * 2 + s->num_front;
+  stage_mem_bytes = (uint32_t)s->num_bobs * sizeof(struct BobInfo) + (uint32_t)s->num_front * sizeof(struct FrontPtrs) + s->num_front;
   stage_mem = AllocMem(stage_mem_bytes, MEMF_PUBLIC | MEMF_CLEAR);
   if (!stage_mem) return false;
   stage = s;
   bob_info = stage_mem;
   front_ptrs = (struct FrontPtrs *)(bob_info + s->num_bobs);
-  front_map = (uint16_t *)(front_ptrs + s->num_front);
-  uint8_t *solid = (uint8_t *)(front_map + cells); // front ids whose mask is the whole tile
+  front_map = s->front; // reuse stage.front in-place (has a zeroed trailing row)
+  uint8_t *solid = (uint8_t *)(front_ptrs + s->num_front); // front ids whose mask is the whole tile
   front_last_col = (int16_t)(s->w - 1);
   front_row_bytes = (int32_t)s->w * 2;
 
@@ -356,7 +355,7 @@ bool scene_stage(const struct Stage *s) {
   for (short i = 0; i < (short)sizeof front_any; i++) front_any[i] = front_solid[i] = 0;
   for (short r = 0; r < (short)s->h; r++)
     for (short c = 0; c < (short)s->w; c++) {
-      uint16_t id = s->front[(uint32_t)r * s->w + c];
+      uint16_t id = (uint16_t)(s->front[(uint32_t)r * s->w + c] & 0x7FFF);
       if (!id) continue;
       uint8_t bit = (uint8_t)(0x80 >> (c & 7));
       front_row[r][c] = (uint16_t)(id | (solid[id] ? FRONT_SOLID : 0));

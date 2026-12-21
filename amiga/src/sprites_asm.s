@@ -112,11 +112,25 @@ _sprites_build_live:
         bne.w   .reload_a3_general
         sub.w   d2,d3
         and.w   #$01FF,d3
-        cmp.w   #16,d3                  ; raw x1 - x0 == 16 (screen_x1 == screen_x0 - 16)?
+        cmp.w   #16,d3                  ; raw x1 - x0 == 16 (entry 0 right, entry 1 left)?
+        beq.s   .w_right_first
+        cmp.w   #496,d3                 ; raw x1 - x0 == -16 (entry 0 left, entry 1 right)?
         bne.w   .reload_a3_general
 
+        ; Left-first pair (dx = -16): entry 0 is left (c1), entry 1 is right (c0), x_left = 240 - x0
+        move.w  2(a3),d4                ; c0 (right half)
+        move.w  2(a0),d3                ; c1 (left half)
+        move.w  #240,d1                 ; x_left bias (no -16)
+        bra.s   .w_lookup
+
+.w_right_first:
+        ; Right-first pair (dx = +16): entry 0 is right (c0), entry 1 is left (c1), x_left = 240 - x0 - 16
+        move.w  2(a0),d4                ; c0 (right half)
+        move.w  2(a3),d3                ; c1 (left half)
+        move.w  #240-16,d1              ; x_left bias
+
+.w_lookup:
         ; Look up wide_ofs[c0 >> 1] at 6144(a2)
-        move.w  2(a0),d4                ; c0
         and.w   #$07FE,d4
         add.w   #6144,d4
         moveq   #0,d5
@@ -125,8 +139,7 @@ _sprites_build_live:
         beq.w   .reload_a3_general
 
         ; Compute wide_entry pointer: a2 + 8192(a2).l + widx * 6
-        move.w  2(a3),d3                ; d3 = c1 (left half even code)
-        and.w   #$07FE,d3
+        and.w   #$07FE,d3               ; d3 = c1 (left half even code)
         move.l  d5,d4
         add.l   d4,d4                   ; *2
         add.l   d4,d5                   ; *3
@@ -161,14 +174,14 @@ _sprites_build_live:
         move.l  a4,d5                   ; found match?
         beq.s   .w_no_match
 
-        ; Decode x0, y0 for the 32x32 pair!
+        ; Decode x0, y0 for the 32x32 pair (d1 = 240 or 224 depending on pair order!)
         and.w   #$01FF,d2
         btst    #8,d2
         beq.s   .wxpos
         sub.w   #$0200,d2
 .wxpos:
         neg.w   d2
-        add.w   #240-16,d2              ; d2 = x_left = x0 - 16
+        add.w   d1,d2                   ; d2 = x_left
         cmp.w   #256,d2
         bge.s   .w_skip_pair
         cmp.w   #-32,d2

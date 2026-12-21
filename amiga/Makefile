@@ -44,11 +44,12 @@ assets:
 	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/attract7.state 1900 amiga/build/stage7 30 1100 none
 	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
 	$(PY) tools/pack_stage.py build/stage7 build/stage7.pak
-all: $(EXE) $(PACKS)
+all: $(EXE) $(PACKS) build/s/startup-sequence
 $(PACKS) build/config.h build/config.inc build/hud.font build/hudfont.h:
 	@echo "$@ is missing: run 'make assets' first (see ../README.md)"; false
+build/s/startup-sequence:
 	mkdir -p build/s
-	echo sys:oscar > build/s/startup-sequence
+	echo sys:oscar > $@
 
 $(EXE): $(OBJ)
 	vc $(CONFIG) -lamiga -lauto -o $@ $^
@@ -73,7 +74,25 @@ export FSUAE_ARGS
 run: all
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(FSUAE_ARGS)
 
-clean:
-	rm -f build/*.o $(EXE)
+# A bootable floppy image for a real machine (1MB of chip RAM), the way
+# eloquent-inmates makes its own. It holds data converted from the ROMs: keep it
+# out of the repository (build/ is ignored). Write it to a disk with a
+# Greaseweazle: `gw write --format amiga.amigados build/oscar.adf`.
+# `make run-adf` boots it in fs-uae at a real drive's speed.
+ADF = build/oscar.adf
+adf: all
+	rm -f $(ADF)
+	xdftool $(ADF) create + format "Oscar" ofs + boot install
+	xdftool $(ADF) write $(EXE) oscar
+	xdftool $(ADF) makedir s
+	xdftool $(ADF) write build/s/startup-sequence s/startup-sequence
+	for f in $(PACKS); do xdftool $(ADF) write $$f $$(basename $$f) || exit 1; done
+	xdftool $(ADF) info
 
-.PHONY: all run clean assets
+run-adf: adf
+	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(ADF) --floppy_drive_speed=100 --automatic_input_grab=0 $(FSUAE_ARGS)
+
+clean:
+	rm -f build/*.o $(EXE) $(ADF)
+
+.PHONY: all run clean assets adf run-adf

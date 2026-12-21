@@ -42,7 +42,9 @@ struct StageChip {
 };
 
 /** Hands the machine to the system so that files can be read: the display goes
- *  dark, the blitter finishes, and the system's interrupts are back on. */
+ *  dark, the blitter finishes and is the system's again (the floppy's driver
+ *  needs it), and the system's interrupts are back on. The program must own
+ *  the blitter when it calls this; disk_end() takes it back. */
 void disk_begin(void);
 /** Takes the machine back: interrupts off and our copper list. The display is
  *  still dark; turn the bitplanes on when there is a picture to show. */

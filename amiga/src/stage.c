@@ -1,6 +1,7 @@
 /* Oscar OCS prototype: loads a stage's pack file (see stage.h, tools/pack_stage.py). */
 #include <clib/dos_protos.h>
 #include <clib/exec_protos.h>
+#include <clib/graphics_protos.h>
 #include <exec/memory.h>
 #include <hardware/custom.h>
 #include <hardware/dmabits.h>
@@ -34,9 +35,12 @@ void disk_begin(void) {
 #if !defined(OSINT)
   custom.intena = INTF_SETCLR | INTF_INTEN;
 #endif
+  DisownBlitter(); // the floppy's driver decodes its tracks with the blitter, and would wait for it for ever
 }
 
 void disk_end(void) {
+  OwnBlitter();
+  WaitBlit();
 #if !defined(OSINT)
   // The system's interrupt handlers (its vertical blank chain above all) take
   // about nine raster lines of every frame from the drawing, and nothing here

@@ -160,5 +160,21 @@ A change of stage keeps the display dark for 27 video frames, about half a
 second, reading from fs-uae's hard drive (`load_frames_*`). The display comes
 back on the stage's first complete picture.
 
+## Floppy disk
+
+`make adf` (in `amiga/`) writes `build/oscar.adf`, a bootable 880K disk image
+with the program, the two stages and their recordings (687K of it used), for
+trying the demo on a real machine with 1MB of chip RAM. It is made from the
+ROMs' data, so it stays out of the repository like the rest of `build/`. Write
+it to a disk with a Greaseweazle (`gw write --format amiga.amigados
+build/oscar.adf`), or boot it in fs-uae at a real drive's speed with `make
+run-adf`. The left mouse button quits to the CLI, and `result.txt` is written
+to the disk if it is not write-protected.
+
+From a floppy a stage takes about 25 seconds to load (1189 and 1271 video
+frames in fs-uae), and the display is dark for that long at the start and at
+each change of stage. The timings and the memory figures are the same as from
+the hard drive.
+
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

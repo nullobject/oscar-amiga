@@ -127,9 +127,10 @@ def main():
         open(os.path.join(shared, 'hudfont.h'), 'w').write('#define HUD_CHARS %d\n' % hud.nchars)
         open(os.path.join(shared, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % hud.nchars)
     blob = sp_res[stage]['state'] if statef in ('pkl', '-') else open(statef, 'rb').read()
-    # For Stage 0 (Stage 1), also run from play0.state (true stage start) if present so early-stage enemies are never missed!
+    # Use play0.state (true 1P playable start, ram[0x15]=0x80) for Stage 1 start and for weapon/PCU cataloguing!
     play0_path = os.path.join(HERE, '..', '..', 'out', 'frames', 'play0.state')
-    start_blob = open(play0_path, 'rb').read() if (stage == 0 and os.path.exists(play0_path)) else blob
+    play0_blob = open(play0_path, 'rb').read() if os.path.exists(play0_path) else blob
+    start_blob = play0_blob if stage == 0 else blob
 
     cells = set()         # (code, col, fx, fy) for h != 2 (16x16)
     tall_cells = set()    # (even_code, col, fx, fy) for unpaired h == 2 (16x32)
@@ -138,32 +139,56 @@ def main():
     counts = Counter()    # ('c'|'t'|'w', item) -> observation count (keeps true colour over 1-frame hit flashes)
     boss_dir10_c, boss_dir10_t, boss_dir10_w = set(), set(), set()
 
-    # 1. Full autopilot playthrough of the stage (all GUN kinds, GRENADE, MISSILE, helpers, shield, left/right/crouch)
-    for pat in range(6):
-        m.restore(start_blob); m.dsw1 = 0xBF
+    # 1. Full autopilot playthrough of the stage + authentic weapon-bar activation of ALL 5 slots:
+    #    Slot 1: JUMP (x3), Slot 2: GRENADE (x2), Slot 3: MISSILE (x2),
+    #    Slot 4: PCU Types 0, 1, 2 (x3 helpers each + helper shots + helper death/explosions),
+    #    Slot 5: MAIN POWER UP, SUPER RIFLE, ARMOR GET (ram[0x9B]=1), plus pure crouch left & right!
+    def pick_slot(slot, pcu_t=0, opt=None):
+        if opt is not None: m.ram[0x9B] = opt
+        m.ram[0x91] = slot
+        m.ram[0x69] = pcu_t
+        for f in range(4):
+            m.in0 = 0xFF ^ (0x40 if f < 2 else 0)
+            m.run_frame()
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+
+    for pat in range(4):
+        m.restore(start_blob if pat == 0 else play0_blob); m.dsw1 = 0xBF
+        if pat >= 1:
+            m.ram[0x15] = 0x80  # ensure playing 1P mode so weapon bar Select works on every stage
+            if stage > 0:
+                # Keep pat 1..3 purely player/weapons/PCU on Stages 2-8 (don't pull Stage 1 enemies into Chip RAM!)
+                for k in range(16): m.ram[0x02D6 + 30 * k] = 0
+                m.ram[0x6A] = 0xFF
         if pat == 1:
-            m.ram[0x94] = 1     # weapon kind 1 (wave/spread)
-            m.ram[0x93] = 0x0A  # GRENADE secondary weapon (bits 3,1=1, bits 2,0=0)
-            m.ram[0x95] = 2     # 2 helpers
-            m.ram[0x96] = 4     # shield
-            m.ram[0x97] = 5
+            pick_slot(5, opt=0)        # MAIN POWER UP (weapon_kind=1)
+            pick_slot(2); pick_slot(2) # dual GRENADE
+            pick_slot(4, 0); pick_slot(4, 0); pick_slot(4, 0) # 3x PCU Type 0
         elif pat == 2:
-            m.ram[0x94] = 2     # weapon kind 2 (laser)
-            m.ram[0x93] = 0x0F  # MISSILE secondary weapon (bits 3,2,1,0=1)
-            m.ram[0x95] = 3     # 3 helpers
+            pick_slot(5, opt=0); pick_slot(5, opt=0) # SUPER RIFLE (weapon_kind=2)
+            pick_slot(3); pick_slot(3) # dual MISSILE
+            pick_slot(4, 1); pick_slot(4, 1); pick_slot(4, 1) # 3x PCU Type 1
         elif pat == 3:
-            m.ram[0x94] = 0
-            m.ram[0x93] = 0x0F  # MISSILE firing both left & right + crouching!
-        elif pat == 4:
-            m.ram[0x94] = 0
-            m.ram[0x93] = 0x0A  # GRENADE firing both left & right!
-        elif pat == 5:
-            m.ram[0x94] = 0
-            m.ram[0x92] = 2  # JUMP upgrade + walking right/left
-        nfr = 1800 if pat == 0 else (360 if pat in (3, 4, 5) else 500)
+            pick_slot(5, opt=1)        # ARMOR GET (shield)
+            pick_slot(1); pick_slot(1); pick_slot(1) # JUMP x3
+            pick_slot(4, 2); pick_slot(4, 2); pick_slot(4, 2) # 3x PCU Type 2
+        nfr = 1800 if pat == 0 else 420
         for i in range(nfr):
-            if pat in (3, 4):
-                bits = (0x04 if (i // 40) % 2 else 0x08) | (0x02 if (i % 60) < 10 else 0) | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 45 < 10 else 0)
+            if pat >= 1:
+                if stage > 0:
+                    for k in range(16): m.ram[0x02D6 + 30 * k] = 0
+                # Alternate facing right & left, include pure crouch (no jump/walk!) and firing/jumping
+                phase = i % 105
+                if phase < 30:
+                    bits = 0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if phase < 10 else 0)
+                elif phase < 45:
+                    bits = 0x02 | (0x10 if i % 6 < 3 else 0)  # pure crouch facing right + fire
+                elif phase < 75:
+                    bits = 0x04 | (0x10 if i % 6 < 3 else 0) | (0x20 if 45 <= phase < 55 else 0)
+                elif phase < 90:
+                    bits = 0x02 | (0x10 if i % 6 < 3 else 0)  # pure crouch facing left + fire
+                else:
+                    bits = 0x08 | (0x10 if i % 6 < 3 else 0)
             elif stage >= 5:
                 bits = (0x04 if (i // 80) % 2 else 0x08) | 0x01 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 40 < 12 else 0)
             else:
@@ -171,6 +196,20 @@ def main():
             m.in0 = 0xFF ^ bits
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+        if pat == 3:
+            # Capture PCU helper dying/spawning animation (B385: 0x5E..0x63) & helper shot explosions (0xB4..0xC2)
+            for cd in range(0x5E, 0x64):
+                if m.sprites[cd].any():
+                    cells.add((cd, 0, 0, 0)); counts[('c', (cd, 0, 0, 0))] += 10
+                    codes_by_col.add((cd, 0))
+            m.ram[0x9F] |= 0x40
+            m.ram[0x162] |= 0x40
+            for i in range(40):
+                if stage > 0:
+                    for k in range(16): m.ram[0x02D6 + 30 * k] = 0
+                m.in0 = 0xFF ^ (0x10 if i % 6 < 3 else 0)
+                m.run_frame()
+                collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 2. Spawn every enemy type that appears on this stage (spawn_lists + spawn_timed + boss special) + pickups + death anims!
     spaces = A.load_syms(os.path.join(HERE, '..', '..', 'disasm', 'oscar.sym'))
@@ -207,7 +246,8 @@ def main():
                 cells.add((cd, 5, 0, 0))
                 codes_by_col.add((cd, 5))
 
-    GIANT_BOSSES = {0x0F, 0x21, 0x24, 0x25}
+    GIANT_BOSSES = {0x0F, 0x20, 0x21, 0x24, 0x25}
+    enemy_dir10_c, enemy_dir10_t, enemy_dir10_w = set(), set(), set()
     for ty in sorted(stage_types):
         if ty >= 44: continue
         # Live run of enemy type facing BOTH right (dir_bit=0x00) and left (dir_bit=0x10), centered on-screen!
@@ -223,15 +263,17 @@ def main():
             x = sx_cur + (160 if dir_bit == 0x00 else 96)
             m.ram[b + 3], m.ram[b + 4] = (y >> 8) & 255, y & 255
             m.ram[b + 6], m.ram[b + 7] = (x >> 8) & 255, x & 255
-            if ty in GIANT_BOSSES and dir_bit == 0x10:
+            if dir_bit == 0x10:
                 tc, tt, tw = set(), set(), set()
                 for i in range(80):
                     m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
                     m.run_frame()
                     collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
-                boss_dir10_c |= (tc - cells)
-                boss_dir10_t |= (tt - tall_cells)
-                boss_dir10_w |= (tw - wide_cells)
+                nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
+                if ty in GIANT_BOSSES:
+                    boss_dir10_c |= nc; boss_dir10_t |= nt; boss_dir10_w |= nw
+                else:
+                    enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
                 cells |= tc; tall_cells |= tt; wide_cells |= tw
             else:
                 for i in range(80):
@@ -373,7 +415,7 @@ def main():
         if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
     BOB_BUDGET = max(120000, 330000 - fixed_chip - 46000)
 
-    def build_bobs(alias_fy1=False, alias_boss_dir10=False):
+    def build_bobs(alias_fy1=False, alias_boss_dir10=False, alias_enemy_dir10=False):
         bobs = []       # list of (piece_array)
         bob_index = {}  # (shape, bytes) -> bob_id
         by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
@@ -400,13 +442,17 @@ def main():
                 bobs.append(piece.copy())
             return (tx, ty, bob_index[k])
 
+        c_alias_set = (boss_dir10_c if alias_boss_dir10 else set()) | (enemy_dir10_c if alias_enemy_dir10 else set())
+        t_alias_set = (boss_dir10_t if alias_boss_dir10 else set()) | (enemy_dir10_t if alias_enemy_dir10 else set())
+        w_alias_set = (boss_dir10_w if alias_boss_dir10 else set()) | (enemy_dir10_w if alias_enemy_dir10 else set())
+
         c_res = {}
-        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in boss_dir10_c, it)):
+        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, it)):
             if alias_fy1 and fy == 1 and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
-            if alias_boss_dir10 and (cd, col, fx, fy) in boss_dir10_c and (cd, 1 - fx, fy) in c_res:
+            if (cd, col, fx, fy) in c_alias_set and (cd, 1 - fx, fy) in c_res:
                 tx, ty, bid = c_res[(cd, 1 - fx, fy)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
@@ -417,12 +463,12 @@ def main():
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         t_res = {}
-        for cd, col, fx, fy in sorted(tall_cells, key=lambda it: (it[3], it in boss_dir10_t, it)):
+        for cd, col, fx, fy in sorted(tall_cells, key=lambda it: (it[3], it in t_alias_set, it)):
             if alias_fy1 and fy == 1 and (cd, fx, 0) in t_res:
                 tx, ty, bid = t_res[(cd, fx, 0)]
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
-            if alias_boss_dir10 and (cd, col, fx, fy) in boss_dir10_t and (cd, 1 - fx, fy) in t_res:
+            if (cd, col, fx, fy) in t_alias_set and (cd, 1 - fx, fy) in t_res:
                 tx, ty, bid = t_res[(cd, 1 - fx, fy)]
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
@@ -434,12 +480,12 @@ def main():
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         w_res = {}
-        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it in boss_dir10_w, it)):
+        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it in w_alias_set, it)):
             if alias_fy1 and fy == 1 and (c0, c1, fx, 0) in w_res:
                 tx, ty, bid = w_res[(c0, c1, fx, 0)]
                 by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
                 continue
-            if alias_boss_dir10 and (c0, c1, col, fx, fy) in boss_dir10_w:
+            if (c0, c1, col, fx, fy) in w_alias_set:
                 twin = w_res.get((c1, c0, 1 - fx, fy)) or w_res.get((c0, c1, 1 - fx, fy))
                 if twin is not None:
                     tx, ty, bid = twin
@@ -461,11 +507,13 @@ def main():
         bank_sz = sum((b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2 for b in bobs)
         return bobs, by_code, by_tall, by_wide, bank_sz
 
-    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False)
+    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, False)
+    if bank_sz > BOB_BUDGET:
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True)
 
     # Encode bobs.bank and bobs.tab (supports both ww=1 and ww=2!)
     bank = bytearray(); tab = bytearray()

@@ -270,11 +270,11 @@ void scene_end(void) {
 
 void scene_flip(void) {
   uint32_t p = (uint32_t)buf_addr(&bufs[back], view_y, view_col);
-  uint16_t *c = coplist + COP_BPLPT;
+  uint16_t *c = cop_playfield + REGION_BPLPT;
   for (short i = 0; i < NB_BPP; i++, c += 4, p += BUF_STRIDE) {
     c[0] = (uint16_t)(p >> 16);
     c[2] = (uint16_t)p;
   }
-  coplist[COP_BPLCON1] = (uint16_t)(view_fine | (view_fine << 4));
+  cop_playfield[REGION_BPLCON1] = (uint16_t)(view_fine | (view_fine << 4));
   back ^= 1;
 }

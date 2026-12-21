@@ -5,24 +5,32 @@
 #include <stdint.h>
 
 #include "common.h"
+#include "stage.h"
 
 #define BUF_WORDS 19                              // words in a buffer plane row: the window
 #define SCENE_LINE_BYTES (BUF_WORDS * 2 * NB_BPP) // one interleaved buffer line
+#define MAX_LEVEL_W 128                           // the largest map, in tiles, either way
+#define MAX_LEVEL_H 128
 
 extern uint32_t scene_front_blits; // front cells redrawn so far
-// Raster lines the last picture spent on: tile columns, erase, bobs (with
-// the look at the front cells under them), front cells. A blit still running
-// when a phase ends is charged to the next one; the last waits for its own.
+// Raster lines the last picture spent on: tile columns and rows, erase, bobs
+// (with the look at the front cells under them), front cells. A blit still
+// running when a phase ends is charged to the next one; the last waits for its own.
 #define SCENE_PHASES 4
 extern uint16_t scene_phase[SCENE_PHASES];
 extern uint16_t scene_dropped; // bobs skipped for want of rect slots
 
+/** Allocates the display buffers. */
 bool scene_init(void);
 void scene_cleanup(void);
-/** Chip RAM taken by the display buffers (and saved backgrounds). */
+/** Makes @p stage the one that is drawn: its map, tiles, front tiles and bobs.
+ *  Nothing of the stage before is left in the buffers' bookkeeping, so the
+ *  next scene_begin() draws its whole window. False if memory ran out. */
+bool scene_stage(const struct Stage *stage);
+/** Chip RAM taken by the display buffers. */
 uint32_t scene_chip_bytes(void);
 /** Starts a frame in the back buffer for the camera: removes that buffer's old
- *  bobs and brings in the tile columns it needs. */
+ *  bobs and brings in the tile columns and rows it needs. */
 void scene_begin(int16_t cam_x, int16_t cam_y);
 /** Draws @p count bobs into the back buffer, in order. A record is three words:
  *  world x, world y, bob id. */

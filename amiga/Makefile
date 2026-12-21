@@ -1,9 +1,11 @@
 # Oscar OCS display prototype. Same toolchain as eloquent-inmates: vbcc (+kick13),
-# NDK 1.3 (NDK_INC), fs-uae. The assets in build/ come from tools/convert_stage.py
-# and tools/convert_sprites.py (run from the folder above; see their docstrings).
-# DEFS=-DBENCH: play the recording once, write build/result.txt and build/work.txt
+# NDK 1.3 (NDK_INC), fs-uae. The stages' pack files in build/ come from
+# tools/convert_stage.py, tools/convert_sprites.py and tools/pack_stage.py (see
+# their docstrings); the program loads them when it runs.
+# DEFS=-DBENCH: play the replay once, write build/result.txt and build/work.txt
 #   (every picture's drawing time, by phase) and exit.
-# DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/).
+# DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/). Frames are
+#   numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7.
 # DEFS="-DLOOP_FIRST=n -DLOOP_END=m": play only recorded frames n (odd) up to m.
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 # DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
@@ -12,9 +14,9 @@
 # DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
 CONFIG = +kick13
 EXE = build/oscar
-SRC = src/main.c src/scene.c src/blit.c src/copper.c src/hud.c
+SRC = src/main.c src/scene.c src/stage.c src/blit.c src/copper.c src/hud.c
 OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/hudcell.o build/assets.o
-ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/stage.front build/front.tab build/front.bank build/bobs.bank build/bobs.tab build/replay.bin build/replay.h build/hud.font build/hudplay.bin build/hudfont.h
+PACKS = build/stage1.pak build/stage7.pak
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
 OPT_hud = -O2
@@ -26,31 +28,40 @@ FORCE:
 
 .DEFAULT_GOAL := all
 
-# Regenerate the stage and sprite data from the ROMs: `make assets COLOURS=16`
-# (or 32). Needs ../roms and the saved states under ../out (see ../README.md).
+# Regenerate the stages' data from the ROMs: `make assets COLOURS=16` (or 32).
+# Needs ../roms and the saved states under ../out (see ../README.md). The replay
+# is stage 1 played by the autopilot (recorded frames 0-1099), then the attract
+# mode's own demo of stage 7 (1100-2999).
 COLOURS ?= 32
 PY ?= python3 -I
 assets:
-	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build $(COLOURS)
-	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build 500
-all: $(EXE)
+	rm -rf build/refs build/hudrefs
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/stage1 $(COLOURS)
+	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build/stage1 500 0
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/attract7.state 6 amiga/build/stage7 $(COLOURS) 1930 none
+	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/attract7.state 1900 amiga/build/stage7 30 1100 none
+	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
+	$(PY) tools/pack_stage.py build/stage7 build/stage7.pak
+all: $(EXE) $(PACKS)
+$(PACKS) build/config.h build/config.inc build/hud.font build/hudfont.h:
+	@echo "$@ is missing: run 'make assets' first (see ../README.md)"; false
 	mkdir -p build/s
 	echo sys:oscar > build/s/startup-sequence
 
 $(EXE): $(OBJ)
 	vc $(CONFIG) -lamiga -lauto -o $@ $^
 
-build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/hudfont.h build/defs.stamp
+build/%.o: src/%.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 # -DNOBLIT and -DNOPRI in DEFS also reach the assembly.
-build/bobs.o: src/bobs.s build/stage.h build/defs.stamp
+build/bobs.o: src/bobs.s build/config.inc build/defs.stamp
 	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) $(if $(findstring NOPRI,$(DEFS)),-DNOPRI=1) -o $@ $<
 
 build/hudcell.o: src/hudcell.s build/hudfont.h
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
-build/assets.o: src/assets.s $(ASSETS)
+build/assets.o: src/assets.s build/hud.font
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
 # The target machine: an A500 with 1MB of chip RAM (A500 Plus, A600, or a late

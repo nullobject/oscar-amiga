@@ -29,11 +29,23 @@ twice per picture.
     full-level map renders, 32-colour test
 - `disasm/` — labels and notes for the two 6809 programs (no ROM contents)
 - `amiga/` — the OCS prototype (vbcc `+kick13`, NDK 1.3, fs-uae)
-  - `src/` — 256x240, 4- or 5-bitplane scrolling playfield with blitter sprites
-    and the tiles that cover them, double-buffered and drawn at 25 fps (each
-    picture stands for two game frames). The per-sprite work is 68000 assembly
-    (`bobs.s`). `blit.c/.h` come from the eloquent-inmates engine. It runs with
-    the system's interrupts off.
+  - `src/` — 256x240, 4- or 5-bitplane playfield that scrolls both ways, with
+    blitter sprites and the tiles that cover them, double-buffered and drawn at
+    25 fps (each picture stands for two game frames). The per-sprite work is
+    68000 assembly (`bobs.s`). `blit.c/.h` come from the eloquent-inmates
+    engine. It runs with the system's interrupts off.
+  - `src/scene.c` — the playfield. Its three buffers hold only the part of the
+    map a picture can show, so they are the same size (292K of chip RAM in all)
+    for every stage. Across, a new tile column is blitted in over the one that
+    left. Down, a map of 32 tile rows (the stages that scroll across) is all in
+    the buffer; a taller one (the vertical stages are 128 rows) goes through a
+    ring of 16 rows that is stored twice, so that the picture is one unbroken
+    piece of memory wherever the ring's seam is.
+  - `src/stage.c`, `tools/pack_stage.py` — a stage's map, tiles, bobs and
+    recording are one pack file that the program loads when it gets to that
+    stage (two stages do not fit in 1MB together with the buffers). The demo
+    replays stage 1 played by the autopilot, then the attract mode's own demo
+    of stage 7, which scrolls up as well as across.
   - `src/hud.c`, `hudcell.s`, `copper.c` — the HUD: a 256x32 strip of 8x8
     character cells with 32 colours of its own, split from the playfield by the
     copper and shown above it (`-DHUD_BOTTOM`: below it; `-DNOHUD`: not at all).
@@ -41,8 +53,8 @@ twice per picture.
     text colours, so the game's HUD code can write to it as it writes to its
     text RAM. It is double-buffered and flipped with the playfield. The
     prototype replays the arcade's HUD, recorded with the gameplay.
-  - `tools/convert_stage.py`, `tools/convert_sprites.py` — build the Amiga
-    assets from the ROMs and from a recording of real gameplay
+  - `tools/convert_stage.py`, `tools/convert_sprites.py` — build a stage's Amiga
+    assets from the ROMs and from a recording of the arcade playing it
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — check the
     prototype in fs-uae against reference renders of the whole display,
     playfield and HUD (`compare_frame.py` for a frozen frame; `compare_live.py`
@@ -58,37 +70,60 @@ mkdir -p out/frames out/stages
 python3 -I tools/run1.py roms out/frames 600 60          # boot -> out/frames/boot.state
 python3 -I tools/run3.py roms out/frames/play0 out/frames/boot.state 900 900 coin=700 start=760 play=800 dsw1=BF
 python3 -I tools/stages.py                               # per-stage palettes
-python3 -I amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build
-python3 -I amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build 500
-cd amiga && make run
+python3 -I tools/run2.py roms out/frames/attract7 out/frames/boot.state 7000 7000   # attract mode, as its stage 7 demo starts
+cd amiga && make assets && make run
 ```
 
-Once the saved states exist, `make assets COLOURS=16` (or `32`) in `amiga/`
-re-runs the two converters; the plane count follows the converted stage.
-`tools/bench.sh` times the gameplay replay in fs-uae.
+`make assets` converts both stages, records both runs and packs them
+(`build/stage1.pak`, `build/stage7.pak`); `COLOURS=16` makes them 16 colours,
+and the program is built for the plane count of the packs. Recorded frames are
+numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7. The
+reference pictures for every odd frame go to `build/refs/` and
+`build/hudrefs/`. `tools/bench.sh` times the replay in fs-uae.
 
 ## Timing
 
 A picture has two video frames, 626 raster lines, for its drawing and two ticks
-of game logic. `tools/bench.sh` plays the 550-picture recording once and prints
-`build/result.txt`: the drawing lines in total (`work_sum`), the worst picture
-(`work_max`, `at_frame`), how many pictures needed more than 626 lines for the
-drawing alone (`over_626`), and how many stayed up two, three or more video
-frames (`took2`, `took3`, ...). `build/work.txt` lists every picture: its lines,
-split into tile columns, erase, bobs and front tiles, and its bob and front cell
-counts. `BENCH_DEFS=-DLOGIC=125 tools/bench.sh` adds stand-in game logic, and
+of game logic. `tools/bench.sh` plays the replay once (1500 pictures: 550 of
+stage 1, 950 of stage 7) and prints `build/result.txt`: the drawing lines in
+total (`work_sum`), the worst picture (`work_max`, `at_frame`), how many
+pictures needed more than 626 lines for the drawing alone (`over_626`), and how
+many stayed up two, three or more video frames (`took2`, `took3`, ...), then
+the same for each stage. `build/work.txt` lists every picture: its lines, split
+into new tiles, erase, bobs and front tiles, and its bob and front cell counts.
+`BENCH_DEFS=-DLOGIC=125 tools/bench.sh` adds stand-in game logic, and
 `BENCH_DEFS=-DNOBLIT` leaves only the CPU's share of the drawing.
 
-On the A500 with 1MB of chip RAM and 32 colours the drawing averages 153 lines a
-picture and the worst, in the boss's ring of flashes (recorded frames 767-785),
-is 545. With `-DLOGIC=125` nine of those boss pictures stay up three frames.
+A picture's drawing starts on the first line below the display. The blitter
+and the CPU are much faster in the blank lines than while five bitplanes are
+being fetched, so where the start falls moves the figures: left to drift with
+the bookkeeping before it, the same drawing measured ten lines a picture more
+or less. (That is also why work for the CPU is worth moving out of the display
+lines: a few hundred cycles more before a tile column's blits were five lines.)
 
-The HUD strip is 14 of those 153 lines (and 36 of the 545): without it
-(`-DNOHUD`) the figures are 139 and 509. Drawing its cells is the small part,
-under 4 lines a picture on average and 37 at most, when the weapon bar changes
-(`hud_sum`, `hud_max`, and the last column of `work.txt`). The rest is its 32
-lines of five-bitplane display, which take bus cycles from the blitter and the
-CPU on every frame.
+On the A500 with 1MB of chip RAM and 32 colours:
+
+| | stage 1 | stage 7 |
+| --- | --- | --- |
+| drawing, average | 154 lines | 125 lines |
+| worst picture | 550 (frame 773, the boss's ring of flashes) | 301 (frame 2457) |
+| pictures over 626 lines | 0 | 0 |
+| late pictures with `-DLOGIC=125` | 9 (the boss) | 0 |
+| without the HUD (`-DNOHUD`) | 139, worst 514 | 111, worst 283 |
+
+Scrolling costs nothing until a tile column or row enters the window. A column
+is about 75 lines on the picture it arrives in and 30 on the next, when the
+other display buffer gets it. A row of a tall map is 60 and 25; a map that is
+all in the buffer (stage 1) scrolls up and down for nothing. In stage 7's
+recording 42 columns and 12 rows arrive.
+
+The HUD strip is 14 of the lines a picture (and 36 of the 550). Drawing its
+cells is the small part, under 4 lines a picture on average and 37 at most,
+when the weapon bar changes (`hud_sum`, `hud_max`, and the last column of
+`work.txt`). The rest is its 32 lines of five-bitplane display, which take bus
+cycles from the blitter and the CPU on every frame.
+
+With a stage loaded and the buffers allocated, 200K of the 1MB is free.
 
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

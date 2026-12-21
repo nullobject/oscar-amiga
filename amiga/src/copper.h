@@ -62,8 +62,10 @@
 extern uint16_t *cop_playfield; // the playfield's region
 extern uint16_t *cop_hud;       // the HUD's (NULL with -DNOHUD)
 
-/** Builds the list. @p palette is the playfield's 32 colours; the HUD's start black. */
-void copper_init(const uint16_t *palette);
+/** Builds the list. Every colour starts black. */
+void copper_init(void);
+/** Sets the playfield's 32 colours. */
+void copper_palette(const uint16_t *palette);
 /** The list, for COP1LC. */
 uint16_t *copper_list(void);
 

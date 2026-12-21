@@ -41,11 +41,18 @@ twice per picture.
     the buffer; a taller one (the vertical stages are 128 rows) goes through a
     ring of 16 rows that is stored twice, so that the picture is one unbroken
     piece of memory wherever the ring's seam is.
-  - `src/stage.c`, `tools/pack_stage.py` — a stage's map, tiles, bobs and
-    recording are one pack file that the program loads when it gets to that
-    stage (two stages do not fit in 1MB together with the buffers). The demo
-    replays stage 1 played by the autopilot, then the attract mode's own demo
-    of stage 7, which scrolls up as well as across.
+  - `src/stage.c`, `tools/pack_stage.py` — per-stage loading. A stage's map,
+    tiles, front tiles, bobs and palette are one pack file, `stage<n>.pak`, and
+    nothing of a stage is linked into the program. `stage_change()` frees the
+    stage in memory, all of it, and then loads the one asked for by number, so
+    only one is ever in memory (two do not fit in 1MB together with the
+    buffers) and the rest of the chip RAM stays free. The display is dark and
+    the system has its interrupts back while the file is read (`disk_begin()`,
+    `disk_end()`).
+  - `src/recording.c` — the demo's data, kept apart from the stages': a
+    recording of the arcade playing a stage (`stage<n>.rec`). The demo replays
+    stage 1 played by the autopilot, then the attract mode's own demo of stage
+    7, which scrolls up as well as across, changing the stage in between.
   - `src/hud.c`, `hudcell.s`, `copper.c` — the HUD: a 256x32 strip of 8x8
     character cells with 32 colours of its own, split from the playfield by the
     copper and shown above it (`-DHUD_BOTTOM`: below it; `-DNOHUD`: not at all).
@@ -75,7 +82,8 @@ cd amiga && make assets && make run
 ```
 
 `make assets` converts both stages, records both runs and packs them
-(`build/stage1.pak`, `build/stage7.pak`); `COLOURS=16` makes them 16 colours,
+(`build/stage1.pak` and `build/stage7.pak`, and the recordings `stage1.rec`
+and `stage7.rec`); `COLOURS=16` makes them 16 colours,
 and the program is built for the plane count of the packs. Recorded frames are
 numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7. The
 reference pictures for every odd frame go to `build/refs/` and
@@ -106,7 +114,7 @@ On the A500 with 1MB of chip RAM and 32 colours:
 | | stage 1 | stage 7 |
 | --- | --- | --- |
 | drawing, average | 154 lines | 125 lines |
-| worst picture | 550 (frame 773, the boss's ring of flashes) | 301 (frame 2457) |
+| worst picture | 551 (frame 773, the boss's ring of flashes) | 301 (frame 2457) |
 | pictures over 626 lines | 0 | 0 |
 | late pictures with `-DLOGIC=125` | 9 (the boss) | 0 |
 | without the HUD (`-DNOHUD`) | 139, worst 514 | 111, worst 283 |
@@ -123,7 +131,50 @@ when the weapon bar changes (`hud_sum`, `hud_max`, and the last column of
 `work.txt`). The rest is its 32 lines of five-bitplane display, which take bus
 cycles from the blitter and the CPU on every frame.
 
-With a stage loaded and the buffers allocated, 200K of the 1MB is free.
+## Memory
+
+Chip RAM on the 1MB A500 (which has no other memory), from `result.txt`'s
+`chip_free_*` and `stage<n>` lines:
+
+| | free |
+| --- | --- |
+| the program started | 841K |
+| display buffers allocated, no stage | 518K |
+| stage 1 loaded | 273K |
+| stage 1 and its recording (the demo) | 194K |
+| stage 7 loaded | 322K |
+| stage 7 and its recording (the demo) | 223K |
+
+Stage 1 takes 245K (216K of graphics, 18K of map and lists, 12K of tables the
+scene builds for it) and stage 7 196K (168K, 17K, 11K). The recordings, 79K
+and 99K, are the demo's and a game would not have them. With a stage loaded
+the free memory is one block but for 500 bytes, and after a stage is freed
+the figure is back to the byte where it was before the stage was loaded:
+`BENCH_DEFS="-DLOOP_FIRST=1081 -DLOOP_END=1121 -DLOOPS=25" tools/bench.sh`
+changes stage 50 times and prints the least and the most that was free in
+between (`empty_least`, `empty_most`). Linked into the program, the two
+stages would take 441K of the 518K, and no third would fit. (The figures are
+the bench build's, whose log of every picture takes 14K.)
+
+A change of stage keeps the display dark for 27 video frames, about half a
+second, reading from fs-uae's hard drive (`load_frames_*`). The display comes
+back on the stage's first complete picture.
+
+## Floppy disk
+
+`make adf` (in `amiga/`) writes `build/oscar.adf`, a bootable 880K disk image
+with the program, the two stages and their recordings (687K of it used), for
+trying the demo on a real machine with 1MB of chip RAM. It is made from the
+ROMs' data, so it stays out of the repository like the rest of `build/`. Write
+it to a disk with a Greaseweazle (`gw write --format amiga.amigados
+build/oscar.adf`), or boot it in fs-uae at a real drive's speed with `make
+run-adf`. The left mouse button quits to the CLI, and `result.txt` is written
+to the disk if it is not write-protected.
+
+From a floppy a stage takes about 25 seconds to load (1189 and 1271 video
+frames in fs-uae), and the display is dark for that long at the start and at
+each change of stage. The timings and the memory figures are the same as from
+the hard drive.
 
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

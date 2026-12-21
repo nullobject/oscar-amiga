@@ -9,13 +9,16 @@
  * per picture in its place. The arcade's HUD (its text layer and text colours,
  * recorded with the gameplay) is replayed into the HUD strip.
  *
- * The recordings are played one after the other, each from its stage's pack
- * file (PACKS, below): stage 1 played by the autopilot, which scrolls across,
- * then the attract mode's demo of stage 7, which scrolls up as well. Recorded
- * frames are numbered through the whole replay.
+ * The recordings are played one after the other (RECORDINGS, below): stage 1
+ * played by the autopilot, which scrolls across, then the attract mode's demo
+ * of stage 7, which scrolls up as well. Recorded frames are numbered through
+ * the whole replay. When a recording starts, the engine loads the stage it was
+ * made on from that stage's pack file, in place of the stage before (stage.h).
  *
  * Left mouse button quits. On exit it writes result.txt (frame timing).
  *   -DBENCH     play the replay once, then exit
+ *   -DLOOPS=n   play it n times, then exit (with LOOP_FIRST and LOOP_END around
+ *               a change of stage: n changes each way, to see that no memory is lost)
  *   -DFREEZE=n  stop on recorded frame n, odd (compare with build/refs/)
  *   -DLOOP_FIRST=n -DLOOP_END=m  play only recorded frames n (odd) up to m
  *   -DHUD_BOTTOM  the HUD strip below the playfield, not above it
@@ -35,14 +38,19 @@
 #include "common.h"
 #include "copper.h"
 #include "hud.h"
+#include "recording.h"
 #include "scene.h"
 #include "stage.h"
 
 extern struct Custom custom;
 extern struct GfxBase *GfxBase;
 
-// The replay: one recording per pack file, in this order.
-#define PACKS "stage1.pak", "stage7.pak"
+// The replay: these recordings, in this order.
+#define RECORDINGS "stage1.rec", "stage7.rec"
+// -DLOOPS=n: play it n times, then exit. -DBENCH is once.
+#if defined(BENCH) && !defined(LOOPS)
+#define LOOPS 1
+#endif
 
 #define SYNC_LINE FLIP_LINE
 #define FRAME_LINES 313
@@ -87,16 +95,23 @@ static void logic_tick(void) {
 }
 
 // The replay's parts. A recorded frame's number counts through all of them.
-static const char *const pack_names[] = {PACKS};
-#define SEGMENTS ((short)(sizeof pack_names / sizeof pack_names[0]))
+static const char *const rec_names[] = {RECORDINGS};
+#define SEGMENTS ((short)(sizeof rec_names / sizeof rec_names[0]))
 static struct Segment {
   uint16_t first, frames; // its recorded frames: the first one's number, and how many
+  uint16_t stage;         // the stage it plays on
+  // Memory, from the last time it was loaded.
+  struct StageChip chip;
+  uint32_t stage_chip, stage_any; // the stage's two allocations
+  uint32_t rec_bytes;             // the recording's
+  uint32_t free_playing;          // chip RAM free with the stage and the recording loaded
   // Timing, as for the whole replay below.
   uint32_t pictures, work_sum;
   uint16_t work_max, work_max_frame, work_over, late;
 } segments[SEGMENTS];
 static uint16_t replay_frames; // in all
 static struct Stage stage;     // the one that is loaded
+static struct Recording rec;   // and the recording that is played on it
 static short loaded = -1;      // its segment, or -1
 static struct Segment *seg;    // the same
 static uint16_t seg_end;       // the first recorded frame after it
@@ -117,7 +132,7 @@ static short segment_of(uint16_t frame) {
 
 /* The record of frame @p n of the loaded stage's recording. */
 static const uint16_t *replay_at(uint16_t n) {
-  const uint16_t *p = stage.replay;
+  const uint16_t *p = rec.replay;
   for (; n > 0; n--) p += 3 + p[2] * 3;
   return p;
 }
@@ -135,7 +150,7 @@ static void hud_replay_to(uint16_t frame) {
 static void hud_replay_rewind(void) {
   hud_clear();
   for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
-  hud_at = stage.hud_replay;
+  hud_at = rec.hud;
   hud_frames = 0;
 }
 #endif
@@ -149,7 +164,21 @@ static uint16_t work_max, work_max_frame, work_over, work_hist[BUCKETS];
 static uint32_t took[4]; // pictures that stayed up 2, 3, 4, 5+ video frames
 static uint32_t hud_sum;  // raster lines spent on the HUD (part of the work)
 static uint16_t hud_max;
-static uint32_t chip_low = 0xffffffff; // the least chip RAM that was free with a stage loaded
+// Chip RAM over all the stage changes: the least that was free while playing,
+// and the least and the most that was free with no stage in memory (the same,
+// unless a stage leaves something behind).
+static uint32_t chip_low = 0xffffffff, empty_low = 0xffffffff, empty_high, largest_low = 0xffffffff;
+static uint16_t stage_changes;
+static uint16_t load_low = 0xffff, load_high; // video frames the display was dark for a change, least and most
+
+/* The system's count of video frames (CIA A's time-of-day clock, which ticks
+ * with the vertical blank whether interrupts are on or not), low 16 bits. */
+static uint16_t tod_frames(void) {
+  volatile const uint8_t *cia = (volatile const uint8_t *)0xbfe001;
+  (void)cia[0xa00]; // reading the high byte holds the rest until the low one is read
+  uint16_t mid = cia[0x900];
+  return (uint16_t)(mid << 8 | cia[0x800]);
+}
 #if defined(BENCH)
 #define LOG_WORDS (SCENE_PHASES + 5)
 static uint16_t (*work_log)[LOG_WORDS]; // every picture's frame and timing, for work.txt
@@ -158,13 +187,15 @@ static uint32_t work_log_bytes;
 #endif
 
 static const uint16_t *rp; // the record of the frame to draw next
+static bool dark;          // the display is off, until the next picture is flipped to
 static uint32_t flipped;   // when the picture on screen went up
 
 /* Gets ready to draw recorded frame @p frame next. If it belongs to another
- * stage than the one in memory, that stage is loaded first: the display goes
- * dark and the system gets its interrupts back while the file is read. Then
- * both buffers are filled for the frame before the playfield is shown again.
- * False if the stage could not be loaded. */
+ * recording than the one in memory, that one and its stage are loaded first,
+ * in place of the ones that were there: the display goes dark and the system
+ * gets its interrupts back while the files are read. Then both buffers are
+ * filled for the frame; the display stays dark until the first picture, with
+ * its bobs, is flipped to. False if the stage could not be loaded. */
 static bool replay_seek(uint16_t frame) {
   short n = segment_of(frame);
   uint16_t local = (uint16_t)(frame - segments[n].first);
@@ -175,34 +206,36 @@ static bool replay_seek(uint16_t frame) {
         wait_line(DISPLAY_BOTTOM);
       }
     }
-    custom.dmacon = DMAF_RASTER;
-    blit_wait();
-#if !defined(OSINT)
-    custom.intena = INTF_SETCLR | INTF_INTEN;
-#endif
-    if (loaded >= 0) stage_free(&stage);
+    struct Segment *s = &segments[n];
+    uint16_t before = tod_frames();
+    disk_begin();
     loaded = -1;
-    bool ok = stage_load(pack_names[n], &stage);
+    recording_free(&rec); // everything of the stage before goes before anything of this one comes
+    bool ok = stage_change(&stage, s->stage, &s->chip);
     if (ok) {
-      ok = scene_stage(&stage);
-      if (!ok) stage_free(&stage);
+      ok = recording_load(rec_names[n], &rec) && rec.num_bobs == stage.num_bobs;
+      if (!ok) {
+        recording_free(&rec);
+        stage_unload(&stage);
+      }
     }
-    uint32_t chip = AvailMem(MEMF_CHIP);
-    if (ok && chip < chip_low) chip_low = chip;
-#if !defined(OSINT)
-    // The system's interrupt handlers (its vertical blank chain above all) take
-    // about nine raster lines of every frame from the drawing, and nothing here
-    // needs them while it draws: the button is polled and the display is our
-    // own copper list.
-    custom.intena = INTF_INTEN;
-#endif
-    custom.dmacon = DMAF_SPRITE;             // (the system may have turned the sprites back on,
-    custom.cop1lc = (uint32_t)copper_list(); // and its vertical blank put its own list back)
+    disk_end();
     if (!ok) return false;
+    uint16_t took = (uint16_t)(tod_frames() - before);
+    if (took < load_low) load_low = took;
+    if (took > load_high) load_high = took;
+    s->stage_chip = stage.chip_bytes;
+    s->stage_any = stage.any_bytes;
+    s->rec_bytes = rec.bytes;
+    s->free_playing = AvailMem(MEMF_CHIP);
+    if (s->free_playing < chip_low) chip_low = s->free_playing;
+    if (s->chip.free_empty < empty_low) empty_low = s->chip.free_empty;
+    if (s->chip.free_empty > empty_high) empty_high = s->chip.free_empty;
+    if (s->chip.largest_empty < largest_low) largest_low = s->chip.largest_empty;
+    stage_changes++;
     loaded = n;
     seg = &segments[n];
     seg_end = (uint16_t)(seg->first + seg->frames);
-    copper_palette(stage.pal);
     rp = replay_at(local);
     clock_tick();
     for (short i = 0; i < 2; i++) {
@@ -218,8 +251,7 @@ static bool replay_seek(uint16_t frame) {
       hud_flip();
     }
 #endif
-    wait_line(DISPLAY_TOP - 16); // the copper has read the new pointers: show the display from this frame's top
-    custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+    dark = true; // until the first picture is drawn: these buffers have no bobs yet
     wait_line(SYNC_LINE);
     clock_tick();
     flipped = clock_tick();
@@ -237,10 +269,13 @@ int main(void) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
 
   for (short i = 0; i < SEGMENTS; i++) {
-    if (!stage_frames(pack_names[i], &segments[i].frames)) {
-      printf("Cannot read %s.\n", pack_names[i]);
+    struct Recording info;
+    if (!recording_info(rec_names[i], &info)) {
+      printf("Cannot read %s.\n", rec_names[i]);
       return 1;
     }
+    segments[i].frames = info.frames;
+    segments[i].stage = info.stage;
     segments[i].first = replay_frames;
     replay_frames = (uint16_t)(replay_frames + segments[i].frames);
   }
@@ -250,11 +285,12 @@ int main(void) {
   ok = hud_init() && ok;
 #endif
 #if defined(BENCH)
-  work_log_bytes = (uint32_t)(replay_frames / 2 + 1) * sizeof *work_log;
+  work_log_bytes = (uint32_t)(replay_frames / 2 + 1) * sizeof *work_log; // (one time through)
   work_log = AllocMem(work_log_bytes, MEMF_PUBLIC | MEMF_CLEAR);
   work_log_at = (uint16_t *)work_log;
   ok = work_log && ok;
 #endif
+  uint32_t chip_display = AvailMem(MEMF_CHIP); // with the display's buffers, and no stage
   if (!ok) {
 #if defined(BENCH)
     if (work_log) FreeMem(work_log, work_log_bytes);
@@ -282,6 +318,9 @@ int main(void) {
   // frame: the recorded frame the picture being drawn shows. Two recorded
   // frames go by per picture, so it is the second of each pair.
   uint16_t frame = LOOP_FIRST;
+#if defined(LOOPS)
+  uint16_t loops = LOOPS;
+#endif
   bool running = replay_seek(frame);
 
   while (running && (*ciaa_pra & 0x40)) {
@@ -324,6 +363,11 @@ int main(void) {
 #if !defined(NOHUD)
     hud_flip();
 #endif
+    if (dark) { // the first picture of a stage: show the display from the next frame's top, where the copper reads the new pointers
+      wait_line(DISPLAY_TOP - 16);
+      custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+      dark = false;
+    }
 
     uint16_t n = 0;
     for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;
@@ -344,7 +388,7 @@ int main(void) {
     if (work > BUDGET) seg->work_over++;
     if (n) seg->late++;
 #if defined(BENCH)
-    {
+    if (pictures <= (uint32_t)(replay_frames / 2)) {
       uint16_t *w = work_log_at;
       work_log_at += LOG_WORDS;
       w[0] = frame;
@@ -365,13 +409,12 @@ int main(void) {
     // Skip a recorded frame: the next picture shows the one after it.
     frame += 2;
     if (frame >= LOOP_END) {
-#if defined(BENCH)
-      break;
-#else
+#if defined(LOOPS)
+      if (--loops == 0) break;
+#endif
       frame = LOOP_FIRST;
       running = replay_seek(frame);
       continue;
-#endif
     }
     if (frame >= seg_end) { // the next stage's recording
       running = replay_seek(frame);
@@ -393,18 +436,22 @@ int main(void) {
   WaitTOF();
   custom.cop1lc = (uint32_t)GfxBase->copinit;
   RethinkDisplay();
-  if (loaded >= 0) stage_free(&stage);
+  bool played = loaded >= 0;
+  recording_free(&rec);
+  stage_unload(&stage);
+  uint32_t chip_unloaded = AvailMem(MEMF_CHIP); // the display's buffers again, and no stage
 #if !defined(NOHUD)
   hud_cleanup();
 #endif
   scene_cleanup();
-  if (loaded < 0) puts("Cannot load a stage.");
+  if (!played) puts("Cannot load a stage.");
 
 #if defined(BENCH)
   FILE *out = fopen("work.txt", "w"); // before result.txt, which bench.sh waits for
   if (out) {
     fprintf(out, "# frame lines: tiles erase bobs front; bobs front_cells; hud\n");
-    for (uint32_t i = 0; i < pictures; i++) {
+    uint32_t logged = (uint32_t)((uint16_t (*)[LOG_WORDS])work_log_at - work_log);
+    for (uint32_t i = 0; i < logged; i++) {
       const uint16_t *w = work_log[i];
       fprintf(out, "%u %u: %u %u %u %u; %u %u; %u\n", (unsigned)w[0], (unsigned)w[1], (unsigned)w[2], (unsigned)w[3],
               (unsigned)w[4], (unsigned)w[5], (unsigned)w[6], (unsigned)w[7], (unsigned)w[8]);
@@ -423,11 +470,28 @@ int main(void) {
             (unsigned)work_max, (unsigned)work_max_frame, BUDGET, (unsigned)work_over, (unsigned)scene_dropped);
     for (short i = 0; i < SEGMENTS; i++) {
       seg = &segments[i];
-      fprintf(out, "%s frames %u-%u pictures %lu work_sum %lu work_max %u at_frame %u over_%u %u late %u\n", pack_names[i],
+      fprintf(out, "%s frames %u-%u pictures %lu work_sum %lu work_max %u at_frame %u over_%u %u late %u\n", rec_names[i],
               (unsigned)seg->first, (unsigned)(seg->first + seg->frames - 1), seg->pictures, seg->work_sum,
               (unsigned)seg->work_max, (unsigned)seg->work_max_frame, BUDGET, (unsigned)seg->work_over, (unsigned)seg->late);
     }
-    fprintf(out, "chip_free_before %lu chip_free_least %lu display_chip %lu\n", chip_before, chip_low, scene_chip_bytes());
+    // Chip RAM. Free: as the program starts, with the display's buffers and no
+    // stage (before the first is loaded, and after the last is freed), and the
+    // least while playing. Then each stage, as it was last loaded: free and the
+    // largest free block with no stage in memory and with the stage loaded,
+    // what the stage itself takes (graphics, its lists, the scene's tables for
+    // it), and the same with the demo's recording loaded as well.
+    fprintf(out, "chip_free_before %lu chip_free_display %lu chip_free_unloaded %lu chip_free_least %lu display_chip %lu\n",
+            chip_before, chip_display, chip_unloaded, chip_low, scene_chip_bytes());
+    fprintf(out, "stage_changes %u empty_least %lu empty_most %lu empty_largest_least %lu load_frames_least %u load_frames_most %u\n",
+            (unsigned)stage_changes, empty_low, empty_high, largest_low, (unsigned)load_low, (unsigned)load_high);
+    for (short i = 0; i < SEGMENTS; i++) {
+      seg = &segments[i];
+      if (!seg->stage_chip) continue; // never loaded
+      fprintf(out, "stage%u empty %lu largest %lu loaded %lu largest %lu graphics %lu lists %lu tables %lu recording %lu playing %lu\n",
+              (unsigned)seg->stage, seg->chip.free_empty, seg->chip.largest_empty, seg->chip.free_loaded,
+              seg->chip.largest_loaded, seg->stage_chip, seg->stage_any,
+              seg->chip.free_empty - seg->chip.free_loaded - seg->stage_chip - seg->stage_any, seg->rec_bytes, seg->free_playing);
+    }
     fprintf(out, "front_blits %lu\n", scene_front_blits);
 #if !defined(NOHUD)
     fprintf(out, "hud_sum %lu hud_max %u hud_cells %lu hud_chip %lu\n", hud_sum, (unsigned)hud_max, hud_drawn, hud_chip_bytes());

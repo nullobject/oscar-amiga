@@ -1,12 +1,14 @@
 # Oscar OCS display prototype. Same toolchain as eloquent-inmates: vbcc (+kick13),
-# NDK 1.3 (NDK_INC), fs-uae. The stages' pack files in build/ come from
-# tools/convert_stage.py, tools/convert_sprites.py and tools/pack_stage.py (see
-# their docstrings); the program loads them when it runs.
+# NDK 1.3 (NDK_INC), fs-uae. The stages' pack files in build/, and the demo's
+# recordings, come from tools/convert_stage.py, tools/convert_sprites.py and
+# tools/pack_stage.py (see their docstrings). The engine loads a stage's pack
+# when the stage starts, in place of the stage before.
 # DEFS=-DBENCH: play the replay once, write build/result.txt and build/work.txt
 #   (every picture's drawing time, by phase) and exit.
 # DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/). Frames are
 #   numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7.
 # DEFS="-DLOOP_FIRST=n -DLOOP_END=m": play only recorded frames n (odd) up to m.
+# DEFS=-DLOOPS=n: play it n times, then write build/result.txt and exit.
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 # DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
 # DEFS=-DNOPRI: wait for the blitter without giving it priority, for comparison.
@@ -14,9 +16,9 @@
 # DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
 CONFIG = +kick13
 EXE = build/oscar
-SRC = src/main.c src/scene.c src/stage.c src/blit.c src/copper.c src/hud.c
+SRC = src/main.c src/scene.c src/stage.c src/recording.c src/blit.c src/copper.c src/hud.c
 OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/hudcell.o build/assets.o
-PACKS = build/stage1.pak build/stage7.pak
+PACKS = build/stage1.pak build/stage7.pak build/stage1.rec build/stage7.rec
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
 OPT_hud = -O2
@@ -42,11 +44,12 @@ assets:
 	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/attract7.state 1900 amiga/build/stage7 30 1100 none
 	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
 	$(PY) tools/pack_stage.py build/stage7 build/stage7.pak
-all: $(EXE) $(PACKS)
+all: $(EXE) $(PACKS) build/s/startup-sequence
 $(PACKS) build/config.h build/config.inc build/hud.font build/hudfont.h:
 	@echo "$@ is missing: run 'make assets' first (see ../README.md)"; false
+build/s/startup-sequence:
 	mkdir -p build/s
-	echo sys:oscar > build/s/startup-sequence
+	echo sys:oscar > $@
 
 $(EXE): $(OBJ)
 	vc $(CONFIG) -lamiga -lauto -o $@ $^
@@ -71,7 +74,25 @@ export FSUAE_ARGS
 run: all
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(FSUAE_ARGS)
 
-clean:
-	rm -f build/*.o $(EXE)
+# A bootable floppy image for a real machine (1MB of chip RAM), the way
+# eloquent-inmates makes its own. It holds data converted from the ROMs: keep it
+# out of the repository (build/ is ignored). Write it to a disk with a
+# Greaseweazle: `gw write --format amiga.amigados build/oscar.adf`.
+# `make run-adf` boots it in fs-uae at a real drive's speed.
+ADF = build/oscar.adf
+adf: all
+	rm -f $(ADF)
+	xdftool $(ADF) create + format "Oscar" ofs + boot install
+	xdftool $(ADF) write $(EXE) oscar
+	xdftool $(ADF) makedir s
+	xdftool $(ADF) write build/s/startup-sequence s/startup-sequence
+	for f in $(PACKS); do xdftool $(ADF) write $$f $$(basename $$f) || exit 1; done
+	xdftool $(ADF) info
 
-.PHONY: all run clean assets
+run-adf: adf
+	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(ADF) --floppy_drive_speed=100 --automatic_input_grab=0 $(FSUAE_ARGS)
+
+clean:
+	rm -f build/*.o $(EXE) $(ADF)
+
+.PHONY: all run clean assets adf run-adf

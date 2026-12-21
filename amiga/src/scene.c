@@ -314,6 +314,7 @@ uint32_t scene_chip_bytes(void) { return BUF_BYTES * 3; }
 bool scene_stage(const struct Stage *s) {
   stage_mem_free();
   stage = NULL;
+  if (!s) return true;
   if (s->w > MAX_LEVEL_W || s->h > MAX_LEVEL_H) return false;
   ring = s->h > BUF_ROWS;
   win_rows = ring ? RING_ROWS : (int16_t)s->h;

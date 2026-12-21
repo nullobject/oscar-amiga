@@ -25,7 +25,9 @@ bool scene_init(void);
 void scene_cleanup(void);
 /** Makes @p stage the one that is drawn: its map, tiles, front tiles and bobs.
  *  Nothing of the stage before is left in the buffers' bookkeeping, so the
- *  next scene_begin() draws its whole window. False if memory ran out. */
+ *  next scene_begin() draws its whole window. False if memory ran out. With
+ *  NULL there is no stage: the tables of the one before are freed, and nothing
+ *  may be drawn until there is one again. */
 bool scene_stage(const struct Stage *stage);
 /** Chip RAM taken by the display buffers. */
 uint32_t scene_chip_bytes(void);

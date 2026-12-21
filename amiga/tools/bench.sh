@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build the BENCH variant, run it once in fs-uae (stock A500), print build/result.txt.
+# Build the BENCH variant, run it once in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise), print build/result.txt.
 # Only stops the fs-uae it started.   usage: tools/bench.sh [timeout_seconds]
 set -euo pipefail
 make DEFS="-DBENCH ${BENCH_DEFS:-}" >/dev/null
 rm -f build/result.txt
 kick="${FSUAE_KICKSTART:-$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom}"
 SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --hard_drive_0=build --automatic_input_grab=0 \
-  --fullscreen=0 --kickstart_file="$kick" >/dev/null 2>&1 &
+  --fullscreen=0 --kickstart_file="$kick" ${FSUAE_ARGS---chip_memory=1024 --slow_memory=0} >/dev/null 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 for _ in $(seq "${1:-150}"); do

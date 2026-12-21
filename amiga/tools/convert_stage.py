@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Convert an Oscar stage (from the arcade ROMs) into Amiga OCS prototype assets.
 
-usage: convert_stage.py <romdir> <stagepal.pkl> <play.state> <stage> <outdir>
+usage: convert_stage.py <romdir> <stagepal.pkl> <play.state> <stage> <outdir> [colours=32]
 
 Outputs (all big-endian):
-  stage.pal   32 x uint16 Amiga colours (index 0 reserved black for the border)
+  stage.pal   32 x uint16 Amiga colours (index 0 reserved black for the border and bob
+              transparency; entries past the colour count are zero)
   stage.map   width x height uint16 tile ids, row-major (id 0 = blank)
-  stage.bank  tiles, 5 planes interleaved, every plane-row word stored twice (see nearbuf.h)
+  stage.bank  tiles, 4 or 5 planes interleaved, one word per plane row
   stage.inc   asm equates;  ref_map.png  the map rendered with the Amiga palette
 """
 import sys, os, pickle, struct
@@ -17,7 +18,9 @@ from PIL import Image
 import numpy as np
 
 romdir, palpkl, state, stage, outdir = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
-NCOL, BPP = 32, 5
+NCOL = int(sys.argv[6]) if len(sys.argv) > 6 else 32
+BPP = {16: 4, 32: 5}[NCOL]
+HUD_TOP, HUD_BOTTOM = 24, 208   # playfield rows; the HUD strips would get their own copper palette
 m = Oscar(romdir)
 
 def dac(v):  # arcade 4-bit channel -> 0..255 through the RM-C3 resistor weights
@@ -29,13 +32,14 @@ frames = []
 for i in range(1700):
     m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
     m.run_frame()
-    if i % 34 == 33: frames.append(m.frame_rgb()[0])
+    if i % 34 == 33: frames.append(m.frame_rgb()[0][HUD_TOP:HUD_BOTTOM])
 big = Image.fromarray(np.concatenate(frames, axis=0), 'RGB')
 q = big.quantize(colors=NCOL - 1, method=Image.MEDIANCUT, kmeans=4, dither=Image.NONE)
 pal = np.array(q.getpalette()[:(NCOL - 1) * 3], np.float32).reshape(NCOL - 1, 3)
 pal4 = np.clip(np.round(pal / 17), 0, 15).astype(np.int32)
 amiga = [0x000] + [int(r) << 8 | int(g) << 4 | int(b) for r, g, b in pal4]
-amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga], np.float32)
+amiga += [0] * (32 - len(amiga))
+amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga[:NCOL]], np.float32)
 
 # 2. stage palette (arcade) -> nearest Amiga index (never 0)
 res = pickle.load(open(palpkl, 'rb'))
@@ -76,18 +80,30 @@ for t in tiles:
         for p in range(BPP):
             wv = 0
             for x in range(16): wv = (wv << 1) | ((int(t[y, x]) >> p) & 1)
-            bank += struct.pack('>HH', wv, wv)
+            bank += struct.pack('>H', wv)
 
 os.makedirs(outdir, exist_ok=True)
-open(os.path.join(outdir, 'stage.pal'), 'wb').write(struct.pack('>%dH' % NCOL, *amiga))
+open(os.path.join(outdir, 'stage.pal'), 'wb').write(struct.pack('>32H', *amiga))
 open(os.path.join(outdir, 'stage.map'), 'wb').write(ids.astype('>u2').tobytes())
 open(os.path.join(outdir, 'stage.bank'), 'wb').write(bank)
-open(os.path.join(outdir, 'stage.inc'), 'w').write('LEVEL_W equ %d\nLEVEL_H equ %d\nNUM_TILES equ %d\n' % (W, H, len(tiles)))
-open(os.path.join(outdir, 'stage.h'), 'w').write('#define LEVEL_W %d\n#define LEVEL_H %d\n#define NUM_TILES %d\n' % (W, H, len(tiles)))
+open(os.path.join(outdir, 'stage.inc'), 'w').write('LEVEL_W equ %d\nLEVEL_H equ %d\nNUM_TILES equ %d\nNB_BPP equ %d\n' % (W, H, len(tiles), BPP))
+open(os.path.join(outdir, 'stage.h'), 'w').write('#define LEVEL_W %d\n#define LEVEL_H %d\n#define NUM_TILES %d\n#define NB_BPP %d\n' % (W, H, len(tiles), BPP))
 ref = np.zeros((H * 16, W * 16), np.uint8)
 for r in range(H):
     for c in range(W): ref[r * 16:r * 16 + 16, c * 16:c * 16 + 16] = tiles[ids[r, c]]
 Image.fromarray(amiga_rgb.astype(np.uint8)[ref], 'RGB').save(os.path.join(outdir, 'ref_map.png'))
-src_cols = len(np.unique(raw[384 + ((words >> 12) & 7) * 16][..., None] * 0 + 0)) if False else None
+# How far the fixed palette is from the arcade picture, over the sampled gameplay frames.
+src = np.concatenate(frames, axis=0)
+flat = src.reshape(-1, 3)
+uniq, inv = np.unique(flat, axis=0, return_inverse=True)
+du = (((uniq[:, None, :].astype(np.float32) - amiga_rgb[None, 1:, :]) ** 2) * wts).sum(axis=2)
+qimg = amiga_rgb[1:][du.argmin(axis=1)][inv.reshape(-1)].reshape(src.shape)
+err = np.abs(qimg - src).mean()
+fh = HUD_BOTTOM - HUD_TOP
+picks = [3, 14, 24, 38]
+strip = np.concatenate([qimg[f * fh:(f + 1) * fh] for f in picks], axis=1).astype(np.uint8)
+Image.fromarray(strip).save(os.path.join(outdir, 'quant_%d.png' % NCOL))
+if NCOL == 32: Image.fromarray(np.concatenate([src[f * fh:(f + 1) * fh] for f in picks], axis=1)).save(os.path.join(outdir, 'quant_arcade.png'))
+print('%d colours: mean abs error %.2f / 255 per channel over %d gameplay frames (%d distinct arcade colours)' % (NCOL, err, len(frames), len(uniq)))
 print('stage %d: %dx%d tiles, %d distinct Amiga tiles (bank %d bytes chip), palette %s' %
-      (stage, W, H, len(tiles), len(bank), ' '.join('%03X' % c for c in amiga)))
+      (stage, W, H, len(tiles), len(bank), ' '.join('%03X' % c for c in amiga[:NCOL])))

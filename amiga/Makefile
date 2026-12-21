@@ -2,15 +2,17 @@
 # NDK 1.3 (NDK_INC), fs-uae. The assets in build/ come from tools/convert_stage.py
 # and tools/convert_sprites.py (run from the folder above; see their docstrings).
 # DEFS=-DBENCH: play the recording once, write build/result.txt and exit.
-# DEFS=-DFREEZE=n: stop on recorded frame n (to compare with build/ref_frame_n.png).
+# DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/).
+# DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
+# DEFS=-DSAVE_RESTORE: no third buffer, so it fits 512K of chip RAM
+#   (try it with FSUAE_ARGS="--chip_memory=512 --slow_memory=512").
 CONFIG = +kick13
 EXE = build/oscar
-SRC = src/main.c src/scene.c src/nearbuf.c src/blit.c
+SRC = src/main.c src/scene.c src/blit.c
 OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/assets.o
 ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/bobs.bank build/bobs.tab build/replay.bin build/replay.h
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
-OPT_nearbuf = -O3
 
 # Rebuild when DEFS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
@@ -18,6 +20,14 @@ build/defs.stamp: FORCE
 FORCE:
 
 .DEFAULT_GOAL := all
+
+# Regenerate the stage and sprite data from the ROMs: `make assets COLOURS=16`
+# (or 32). Needs ../roms and the saved states under ../out (see ../README.md).
+COLOURS ?= 32
+PY ?= python3 -I
+assets:
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build $(COLOURS)
+	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build 500
 all: $(EXE)
 	mkdir -p build/s
 	echo sys:oscar > build/s/startup-sequence
@@ -31,11 +41,14 @@ build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/defs.s
 build/assets.o: src/assets.s $(ASSETS)
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
-# Stock A500: OCS, 512K chip + 512K slow, Kickstart 1.3.
+# The target machine: an A500 with 1MB of chip RAM (A500 Plus, A600, or a late
+# A500 with its trapdoor RAM switched to chip), Kickstart 1.3.
+FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
+export FSUAE_ARGS
 run: all
-	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0
+	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(FSUAE_ARGS)
 
 clean:
 	rm -f build/*.o $(EXE)
 
-.PHONY: all run clean
+.PHONY: all run clean assets

@@ -36,27 +36,44 @@ the program is built for.
 import sys, os, json, struct
 
 src, out = sys.argv[1], sys.argv[2]
-ANY = ['stage.map', 'stage.front', 'front.tab', 'bobs.tab', 'stage.pal']
-CHIP = ['stage.bank', 'front.bank', 'bobs.bank']
-REC = ['replay.bin', 'hudplay.bin']
 st = json.load(open(os.path.join(src, 'stage.json')))
-rp = json.load(open(os.path.join(src, 'replay.json')))
+live = os.path.exists(os.path.join(src, 'spr.lut'))
 number = st['stage'] + 1
-assert os.path.basename(out) == 'stage%d.pak' % number, 'the engine looks for stage%d.pak' % number
 read = lambda names: [open(os.path.join(src, n), 'rb').read() for n in names]
-parts = read(ANY + CHIP)
-assert all(len(p) % 2 == 0 for p in parts)
-head = b'OSCR' + struct.pack('>8H', 2, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], rp['bobs'], number)
-head += struct.pack('>8I', *[len(p) for p in parts])
-open(out, 'wb').write(head + b''.join(parts))
-rec = read(REC)
-assert all(len(p) % 2 == 0 for p in rec)
-rhead = b'OREC' + struct.pack('>4H', 1, number, rp['frames'], rp['bobs']) + struct.pack('>2I', *[len(p) for p in rec])
-rout = out[:-4] + '.rec'
-open(rout, 'wb').write(rhead + b''.join(rec))
-build = os.path.dirname(os.path.abspath(out))
-open(os.path.join(build, 'config.h'), 'w').write('#define NB_BPP %d\n' % st['bpp'])
-open(os.path.join(build, 'config.inc'), 'w').write('NB_BPP equ %d\n' % st['bpp'])
-print('%s: stage %d, %dx%d tiles, %d bytes (%d of them graphics, for chip RAM)' %
-      (out, number, st['w'], st['h'], len(head) + sum(map(len, parts)), sum(len(p) for p in parts[len(ANY):])))
-print('%s: recorded frames %d-%d, %d bytes' % (rout, rp['first'], rp['first'] + rp['frames'] - 1, len(rhead) + sum(map(len, rec))))
+
+if live:
+    ANY = ['stage.map', 'stage.front', 'front.tab', 'bobs.tab', 'stage.pal', 'spr.lut', 'bank.bin']
+    CHIP = ['stage.bank', 'front.bank', 'bobs.bank']
+    sp = json.load(open(os.path.join(src, 'spr.json')))
+    parts = read(ANY + CHIP)
+    assert all(len(p) % 2 == 0 for p in parts)
+    head = b'OSCR' + struct.pack('>8H', 3, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], sp['bobs'], number)
+    head += struct.pack('>10I', *[len(p) for p in parts])
+    open(out, 'wb').write(head + b''.join(parts))
+    build = os.path.dirname(os.path.abspath(out))
+    open(os.path.join(build, 'config.h'), 'w').write('#define NB_BPP %d\n' % st['bpp'])
+    open(os.path.join(build, 'config.inc'), 'w').write('NB_BPP equ %d\n' % st['bpp'])
+    print('%s (live v3): stage %d, %dx%d tiles, %d bobs, %d bytes (%d chip)' %
+          (out, number, st['w'], st['h'], sp['bobs'], len(head) + sum(map(len, parts)), sum(len(p) for p in parts[len(ANY):])))
+else:
+    ANY = ['stage.map', 'stage.front', 'front.tab', 'bobs.tab', 'stage.pal']
+    CHIP = ['stage.bank', 'front.bank', 'bobs.bank']
+    REC = ['replay.bin', 'hudplay.bin']
+    rp = json.load(open(os.path.join(src, 'replay.json')))
+    assert os.path.basename(out) == 'stage%d.pak' % number, 'the engine looks for stage%d.pak' % number
+    parts = read(ANY + CHIP)
+    assert all(len(p) % 2 == 0 for p in parts)
+    head = b'OSCR' + struct.pack('>8H', 2, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], rp['bobs'], number)
+    head += struct.pack('>8I', *[len(p) for p in parts])
+    open(out, 'wb').write(head + b''.join(parts))
+    rec = read(REC)
+    assert all(len(p) % 2 == 0 for p in rec)
+    rhead = b'OREC' + struct.pack('>4H', 1, number, rp['frames'], rp['bobs']) + struct.pack('>2I', *[len(p) for p in rec])
+    rout = out[:-4] + '.rec'
+    open(rout, 'wb').write(rhead + b''.join(rec))
+    build = os.path.dirname(os.path.abspath(out))
+    open(os.path.join(build, 'config.h'), 'w').write('#define NB_BPP %d\n' % st['bpp'])
+    open(os.path.join(build, 'config.inc'), 'w').write('NB_BPP equ %d\n' % st['bpp'])
+    print('%s: stage %d, %dx%d tiles, %d bytes (%d of them graphics, for chip RAM)' %
+          (out, number, st['w'], st['h'], len(head) + sum(map(len, parts)), sum(len(p) for p in parts[len(ANY):])))
+    print('%s: recorded frames %d-%d, %d bytes' % (rout, rp['first'], rp['first'] + rp['frames'] - 1, len(rhead) + sum(map(len, rec))))

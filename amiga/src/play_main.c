@@ -1,0 +1,387 @@
+/* Psycho-Nics Oscar -- Live Playable Amiga OCS Port (Stage 1 Vertical Slice).
+ *
+ * Runs the statically transcoded dual-6809 game logic (main + sub) natively on
+ * 68000, translating live MXC06 sprite_ram -> Amiga bobs and text_ram -> copper
+ * HUD strip on the 25 fps double-buffered OCS playfield (two game ticks per
+ * picture).
+ *
+ * Controls:
+ *   Joystick Port 2: Directions, Button 1 = Fire, Button 2 = Jump (or Up+Fire)
+ *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
+ *             Return / C / Right Alt = Select Weapon, 1 = Restart, Esc / LMB = Quit
+ *
+ * Build flags:
+ *   -DAUTOPLAY       drive Stage 1 with the arcade autopilot for automated testing
+ *   -DBENCH          run 550 pictures (1100 game ticks) with autopilot, write result.txt and exit
+ *   -DFREEZE=n       stop after n game ticks (for screenshot capture)
+ */
+#include <clib/exec_protos.h>
+#include <clib/graphics_protos.h>
+#include <clib/intuition_protos.h>
+#include <exec/memory.h>
+#include <graphics/gfxbase.h>
+#include <hardware/custom.h>
+#include <hardware/dmabits.h>
+#include <hardware/intbits.h>
+#include <stdio.h>
+
+#include "blit.h"
+#include "common.h"
+#include "copper.h"
+#include "hud.h"
+#include "scene.h"
+#include "sprites.h"
+#include "stage.h"
+
+extern struct Custom custom;
+extern struct GfxBase *GfxBase;
+
+/* Transcoded 6809->68000 game logic interface (game_rt.s) */
+extern uint8_t oscar_ram[16384];
+extern uint8_t oscar_sprbuf[2048];
+extern uint8_t oscar_in0, oscar_in1, oscar_in2, oscar_vblank;
+extern uint8_t oscar_dsw0, oscar_dsw1, oscar_bank, oscar_skip_sprdma;
+extern uint16_t oscar_scroll_x, oscar_scroll_y;
+extern int16_t oscar_idle_override, oscar_idle_sub_override;
+extern const uint8_t *oscar_stage_bank;
+
+extern void oscar_init_1p(void);
+extern void oscar_stage_vars_init_c(void);
+extern void oscar_run_frame(void);
+
+#define SYNC_LINE FLIP_LINE
+#define FRAME_LINES 313
+#define PICTURE_FRAMES 2
+#define BUDGET (PICTURE_FRAMES * FRAME_LINES)
+
+void wait_line(uint16_t pos) {
+  while (BEAM_LINE() != pos) continue;
+}
+
+static uint32_t clock_lines;
+static uint16_t clock_last;
+uint32_t clock_tick(void) {
+  uint16_t line = BEAM_LINE();
+  for (;;) {
+    uint16_t again = BEAM_LINE();
+    if (again == line) break;
+    line = again;
+  }
+  int16_t d = (int16_t)(line - clock_last);
+  if (d < 0) d = (int16_t)(d + FRAME_LINES);
+  clock_last = line;
+  clock_lines += (uint16_t)d;
+  return clock_lines;
+}
+
+/* ---- Direct Amiga keyboard (CIAA) + Joystick Port 2 polling (interrupts off) ---- */
+static uint8_t key_state[128];
+static uint8_t want_quit, want_restart;
+
+static void poll_keyboard(void) {
+  volatile uint8_t *ciaa_sdr = (volatile uint8_t *)0xbfec01;
+  volatile uint8_t *ciaa_icr = (volatile uint8_t *)0xbfed01;
+  volatile uint8_t *ciaa_cra = (volatile uint8_t *)0xbfee01;
+  if (*ciaa_icr & 0x08) {
+    uint8_t raw = *ciaa_sdr;
+    /* Handshake keyboard controller (~85 us = 2 raster lines) */
+    *ciaa_cra |= 0x40;
+    uint16_t l0 = BEAM_LINE();
+    for (uint8_t n = 0; n < 2; n++) {
+      while (BEAM_LINE() == l0) continue;
+      l0 = BEAM_LINE();
+    }
+    *ciaa_cra &= (uint8_t)~0x40;
+
+    uint8_t k = (uint8_t)~raw;
+    k = (uint8_t)((k >> 1) | (k << 7));
+    uint8_t up = k & 0x80;
+    uint8_t code = k & 0x7F;
+    key_state[code] = up ? 0 : 1;
+    if (!up) {
+      if (code == 0x45) want_quit = 1;    /* Esc */
+      if (code == 0x01) want_restart = 1; /* 1 */
+    }
+  }
+}
+
+static uint8_t read_live_in0(uint32_t tick) {
+#if defined(AUTOPLAY) || defined(BENCH)
+  uint8_t bits = 0x08 | ((tick % 6 < 3) ? 0x10 : 0) | ((tick % 70 < 12) ? 0x20 : 0);
+  return (uint8_t)(0xFF ^ bits);
+#else
+  poll_keyboard();
+  volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
+  uint16_t joy = custom.joy1dat;
+  uint8_t bits = 0;
+  /* Joystick Port 2 directions */
+  if (joy & 0x0002) bits |= 0x08;                          /* Right */
+  if (joy & 0x0200) bits |= 0x04;                          /* Left */
+  if (((joy >> 1) ^ joy) & 0x0001) bits |= 0x02;           /* Down */
+  if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x01;    /* Up */
+  if (!(*ciaa_pra & 0x80)) bits |= 0x10;                   /* Joy Fire */
+  if (!(custom.potinp & 0x4000)) bits |= 0x20;             /* Joy Button 2 = Jump */
+
+  /* Keyboard (Arrows / WASD, Ctrl/Z = Fire, Space/X = Jump, Return/C/RAlt = Weapon Select) */
+  if (key_state[0x4C] || key_state[0x11]) bits |= 0x01;    /* Up / W */
+  if (key_state[0x4D] || key_state[0x21]) bits |= 0x02;    /* Down / S */
+  if (key_state[0x4F] || key_state[0x20]) bits |= 0x04;    /* Left / A */
+  if (key_state[0x4E] || key_state[0x22]) bits |= 0x08;    /* Right / D */
+  if (key_state[0x63] || key_state[0x31]) bits |= 0x10;    /* Ctrl / Z = Fire */
+  if (key_state[0x40] || key_state[0x32]) bits |= 0x20;    /* Space / X = Jump */
+  if (key_state[0x44] || key_state[0x33] || key_state[0x65]) bits |= 0x40; /* Return / C / RAlt = Select */
+
+  /* 1-button joystick convenience: pushing Up on joystick also jumps unless crouching */
+  if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x20;
+
+  return (uint8_t)(0xFF ^ bits);
+#endif
+}
+
+static struct Stage stage;
+
+static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
+  oscar_in0 = read_live_in0(tick);
+  oscar_skip_sprdma = skip_dma;
+  oscar_run_frame();
+
+  /* Handle Stage 1 death / clear restart cleanly */
+  uint8_t flags = oscar_ram[0x7B];
+  if (flags & 0x80) {
+    if (++oscar_ram[0x28] >= 0xC0) {
+      if (oscar_ram[0x7D] == 0) oscar_init_1p();
+      else {
+        oscar_ram[0x7D]--;
+        oscar_stage_vars_init_c();
+      }
+      hud_sync_reset();
+    }
+  } else if (flags & 0x40) {
+    if (++oscar_ram[0x29] >= 0x80) {
+      oscar_init_1p();
+      hud_sync_reset();
+    }
+  }
+}
+
+int main(void) {
+  struct View *old_view = GfxBase->ActiView;
+  volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
+
+  uint32_t chip_before = AvailMem(MEMF_CHIP);
+  bool ok = scene_init();
+#if !defined(NOHUD)
+  ok = hud_init() && ok;
+#endif
+  uint32_t chip_display = AvailMem(MEMF_CHIP);
+  if (!ok) {
+#if !defined(NOHUD)
+    hud_cleanup();
+#endif
+    scene_cleanup();
+    puts("Not enough chip RAM for display buffers.");
+    return 1;
+  }
+
+  LoadView(NULL);
+  WaitTOF();
+  WaitTOF();
+  OwnBlitter();
+  WaitBlit();
+  uint16_t old_dma = custom.dmaconr;
+
+  copper_init();
+  custom.dmacon = DMAF_RASTER | DMAF_SPRITE;
+  custom.cop1lc = (uint32_t)copper_list();
+  custom.dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_COPPER | DMAF_BLITTER;
+  custom.potgo = 0xFF00; /* enable Button 2 pull-up */
+  clock_last = BEAM_LINE();
+
+  /* Load Stage 1 live pack (live1.pak) */
+  struct StageChip schip;
+  disk_begin();
+  ok = stage_change(&stage, 1, &schip);
+  disk_end();
+  if (!ok || !stage.spr_lut || !stage.rom_bank) {
+    custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
+    custom.intena = INTF_SETCLR | INTF_INTEN;
+    custom.dmacon = DMAF_SETCLR | old_dma;
+    WaitBlit();
+    DisownBlitter();
+    LoadView(old_view);
+    WaitTOF(); WaitTOF();
+    custom.cop1lc = (uint32_t)GfxBase->copinit;
+    RethinkDisplay();
+    stage_unload(&stage);
+#if !defined(NOHUD)
+    hud_cleanup();
+#endif
+    scene_cleanup();
+    printf("Cannot load live1.pak (free_display=%lu, chip_need=%lu, any_need=%lu).\n",
+           (unsigned long)chip_display, (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+    FILE *err = fopen("play_result.txt", "w");
+    if (err) {
+      fprintf(err, "OOM: chip_before=%lu chip_display=%lu chip_need=%lu any_need=%lu\n",
+              (unsigned long)chip_before, (unsigned long)chip_display,
+              (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+      fclose(err);
+    }
+    return 1;
+  }
+
+  /* Bind Stage 1's 16KB ed09 ROM bank and boot 1-player Stage 1 game logic */
+  oscar_stage_bank = stage.rom_bank;
+  oscar_dsw0 = 0x7F;
+  oscar_dsw1 = 0xBF;
+  oscar_in0 = oscar_in1 = 0xFF;
+  oscar_in2 = 0x7F;
+  oscar_idle_override = -1;
+  oscar_idle_sub_override = -1;
+  oscar_init_1p();
+
+  /* Run 2 initial ticks so sprites & camera are populated cleanly */
+  step_game_tick(0, 1);
+  step_game_tick(1, 0);
+
+  /* Fill both playfield & HUD buffers before turning raster DMA on */
+  int16_t cam_x = (int16_t)oscar_scroll_x;
+  int16_t cam_y = (int16_t)(oscar_scroll_y + 8);
+  for (short i = 0; i < 2; i++) {
+    scene_begin(cam_x, cam_y);
+    blit_wait();
+    scene_flip();
+  }
+#if !defined(NOHUD)
+  hud_clear();
+  for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
+  hud_sync_reset();
+  hud_sync_ram(oscar_ram);
+  for (short i = 0; i < 2; i++) {
+    hud_draw();
+    hud_flip();
+  }
+#endif
+  wait_line(DISPLAY_TOP - 16);
+  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+  wait_line(SYNC_LINE);
+  clock_tick();
+  uint32_t flipped = clock_tick();
+
+  uint32_t tick = 2;
+  uint32_t pictures = 0, logic_sum = 0, draw_sum = 0, bobs_sum = 0;
+  uint16_t logic_max = 0, draw_max = 0, total_max = 0;
+  uint32_t took[4] = {0, 0, 0, 0};
+
+  while (!want_quit && (*ciaa_pra & 0x40)) {
+    if (want_restart) {
+      want_restart = 0;
+      oscar_init_1p();
+      hud_sync_reset();
+    }
+
+    /* Mix raster beam into arcade RNG */
+    oscar_ram[0x1D] ^= (uint8_t)BEAM_LINE();
+
+    /* Tick 2 (runs right before drawing so sprites & camera are fresh) */
+    uint32_t tl1 = clock_tick();
+    step_game_tick(tick++, 0);
+    uint16_t lg2 = (uint16_t)(clock_tick() - tl1);
+
+    /* Wait for active display to end so blitting runs in the fast blank lines */
+    while (BEAM_LINE() >= SYNC_LINE && BEAM_LINE() < DISPLAY_BOTTOM) continue;
+    uint32_t td0 = clock_tick();
+#if !defined(NOHUD)
+    hud_sync_ram(oscar_ram);
+    hud_draw();
+#endif
+    cam_x = (int16_t)oscar_scroll_x;
+    cam_y = (int16_t)(oscar_scroll_y + 8);
+    scene_begin(cam_x, cam_y);
+    uint16_t nbobs = sprites_draw_live(&stage, oscar_sprbuf, oscar_ram[0x40], cam_x, cam_y);
+    scene_end();
+    blit_wait();
+    uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
+
+    /* Tick 1 of the next picture (logic only, no sprite DMA copy) */
+    uint32_t tl0 = clock_tick();
+    step_game_tick(tick++, 1);
+    uint16_t lg1 = (uint16_t)(clock_tick() - tl0);
+    uint16_t logic_lines = (uint16_t)(lg1 + lg2);
+
+    /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames */
+    uint32_t now;
+    for (;;) {
+      wait_line(SYNC_LINE);
+      now = clock_tick();
+      if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
+      wait_line(SYNC_LINE + 1);
+      clock_tick();
+    }
+    scene_flip();
+#if !defined(NOHUD)
+    hud_flip();
+#endif
+
+    uint16_t n = 0;
+    for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;
+    flipped = now;
+    took[n]++;
+    pictures++;
+    logic_sum += logic_lines;
+    draw_sum += draw_lines;
+    bobs_sum += nbobs;
+    if (logic_lines > logic_max) logic_max = logic_lines;
+    if (draw_lines > draw_max) draw_max = draw_lines;
+    if ((uint16_t)(logic_lines + draw_lines) > total_max) total_max = (uint16_t)(logic_lines + draw_lines);
+
+#if defined(FREEZE)
+    if (tick >= FREEZE) {
+      while (!want_quit && (*ciaa_pra & 0x40)) poll_keyboard();
+      break;
+    }
+#endif
+#if defined(BENCH)
+    if (pictures >= 550) break;
+#endif
+  }
+
+  custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
+  custom.intena = INTF_SETCLR | INTF_INTEN;
+  custom.dmacon = DMAF_SETCLR | old_dma;
+  WaitBlit();
+  DisownBlitter();
+  LoadView(old_view);
+  WaitTOF();
+  WaitTOF();
+  custom.cop1lc = (uint32_t)GfxBase->copinit;
+  RethinkDisplay();
+
+  uint32_t chip_playing = AvailMem(MEMF_CHIP);
+  stage_unload(&stage);
+#if !defined(NOHUD)
+  hud_cleanup();
+#endif
+  scene_cleanup();
+
+  extern uint32_t sprites_missing;
+  FILE *out = fopen("play_result.txt", "w");
+  if (out) {
+    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu\n",
+            (unsigned long)pictures, (unsigned long)tick, (unsigned long)bobs_sum, (unsigned long)sprites_missing);
+    fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu\n",
+            (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3]);
+    fprintf(out, "logic_avg %lu logic_max %u draw_avg %lu draw_max %u total_max %u (budget %u)\n",
+            pictures ? (unsigned long)(logic_sum / pictures) : 0UL, (unsigned)logic_max,
+            pictures ? (unsigned long)(draw_sum / pictures) : 0UL, (unsigned)draw_max,
+            (unsigned)total_max, (unsigned)BUDGET);
+    fprintf(out, "chip_before %lu chip_display %lu chip_loaded %lu stage_chip %lu stage_any %lu\n",
+            (unsigned long)chip_before, (unsigned long)chip_display, (unsigned long)chip_playing,
+            (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+    fprintf(out, "final_score %02x%02x%02x scroll (%u,%u) player (%u,%u)\n",
+            oscar_ram[0], oscar_ram[1], oscar_ram[2], oscar_scroll_x, oscar_scroll_y,
+            ((unsigned)oscar_ram[0x21] << 8) | oscar_ram[0x22],
+            ((unsigned)oscar_ram[0x1E] << 8) | oscar_ram[0x1F]);
+    fclose(out);
+  }
+  return 0;
+}

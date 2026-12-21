@@ -18,15 +18,14 @@ extern struct Custom custom;
 
 #define PACK_MAGIC 0x4f534352 // 'OSCR'
 #define PACK_VERSION 2
-#define PACK_ANY 5            // sections that can go in any memory
-#define PACK_SECTIONS 8
-struct PackHeader {
+#define PACK_VERSION_LIVE 3
+#define PACK_SECTIONS_MAX 10
+struct PackHeaderCommon {
   uint32_t magic;
   uint16_t version, bpp;
   uint16_t w, h;
   uint16_t num_tiles, num_front;
   uint16_t num_bobs, number;
-  uint32_t size[PACK_SECTIONS];
 };
 
 void disk_begin(void) {
@@ -57,22 +56,35 @@ void stage_unload(struct Stage *stage) {
   if (stage->any_mem) FreeMem(stage->any_mem, stage->any_bytes);
   if (stage->chip_mem) FreeMem(stage->chip_mem, stage->chip_bytes);
   stage->any_mem = stage->chip_mem = NULL;
+  stage->spr_lut = NULL;
+  stage->rom_bank = NULL;
   stage->number = 0;
 }
 
-/* Reads pack stage<number>.pak into @p stage, which is empty. */
+/* Reads pack stage<number>.pak (or live<number>.pak when LIVE_GAME is defined) into @p stage. */
 static bool stage_read(struct Stage *stage, uint16_t number) {
+#if defined(LIVE_GAME)
+  static char name[] = "live0.pak";
+  const short digit = 4;
+#else
   static char name[] = "stage0.pak";
-  struct PackHeader head;
+  const short digit = 5;
+#endif
+  struct PackHeaderCommon head;
+  uint32_t sizes[PACK_SECTIONS_MAX];
   if (number < 1 || number > 9) return false;
-  name[5] = (char)('0' + number);
+  name[digit] = (char)('0' + number);
   BPTR file = Open((STRPTR)name, MODE_OLDFILE);
   if (!file) return false;
-  bool ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC && head.version == PACK_VERSION &&
+  bool ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC &&
+            (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE) &&
             head.bpp == NB_BPP && head.number == number;
+  short n_any = (head.version == PACK_VERSION_LIVE) ? 7 : 5;
+  short n_sec = (head.version == PACK_VERSION_LIVE) ? 10 : 8;
+  if (ok) ok = Read(file, sizes, (LONG)(n_sec * 4)) == (LONG)(n_sec * 4);
   if (ok) {
     stage->any_bytes = stage->chip_bytes = 0;
-    for (short i = 0; i < PACK_SECTIONS; i++) *(i < PACK_ANY ? &stage->any_bytes : &stage->chip_bytes) += head.size[i];
+    for (short i = 0; i < n_sec; i++) *(i < n_any ? &stage->any_bytes : &stage->chip_bytes) += sizes[i];
     // The graphics first: they are the big piece, and the lists then fit in
     // whatever holes there are.
     stage->chip_mem = AllocMem(stage->chip_bytes, MEMF_CHIP);
@@ -82,12 +94,12 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   }
   Close(file);
   if (!ok) return false;
-  uint8_t *part[PACK_SECTIONS];
+  uint8_t *part[PACK_SECTIONS_MAX];
   uint8_t *p = stage->any_mem;
-  for (short i = 0; i < PACK_SECTIONS; i++) {
-    if (i == PACK_ANY) p = stage->chip_mem;
+  for (short i = 0; i < n_sec; i++) {
+    if (i == n_any) p = stage->chip_mem;
     part[i] = p;
-    p += head.size[i];
+    p += sizes[i];
   }
   stage->number = number;
   stage->w = head.w;
@@ -100,9 +112,19 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   stage->front_tab = (const uint16_t *)part[2];
   stage->bobs_tab = (const struct BobDef *)part[3];
   stage->pal = (const uint16_t *)part[4];
-  stage->tile_bank = part[5];
-  stage->front_bank = part[6];
-  stage->bobs_bank = part[7];
+  if (head.version == PACK_VERSION_LIVE) {
+    stage->spr_lut = (const uint16_t *)part[5];
+    stage->rom_bank = part[6];
+    stage->tile_bank = part[7];
+    stage->front_bank = part[8];
+    stage->bobs_bank = part[9];
+  } else {
+    stage->spr_lut = NULL;
+    stage->rom_bank = NULL;
+    stage->tile_bank = part[5];
+    stage->front_bank = part[6];
+    stage->bobs_bank = part[7];
+  }
   return true;
 }
 

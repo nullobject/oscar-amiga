@@ -14,18 +14,23 @@ def find_tables(mem, code, lo_code):
         if not m: continue
         reg = m.group(3)
         for j in range(idx[a] - 1, max(idx[a] - 14, -1), -1):
-            t = code[addrs[j]][1]
+            ja = addrs[j]
+            _, t, jf, _, _ = code[ja]
+            if jf in ('stop', 'jump', 'ijump'): break
             mm = re.match(r'LD%s\s+#\$([0-9A-F]{4})' % reg, t)
             if mm:
-                tabs[int(mm.group(1), 16)] = a
-                break
+                tab = int(mm.group(1), 16)
+                if tab not in tabs:
+                    tabs[tab] = a
     return tabs
 
-def table_entries(mem, tab, code, lo_code, hi_code=0x10000, deny=()):
+def table_entries(mem, tab, code, lo_code, hi_code=0x10000, deny=(), max_ents=128, stop_at=()):
     ents = []
     a = tab
     limit = 0x10000
-    while a < limit and a not in code and len(ents) < 128:
+    for s in stop_at:
+        if s > tab: limit = min(limit, s)
+    while a < limit and a not in code and len(ents) < max_ents:
         w = mem.w(a)
         if w == 0 or (w >> 8) == 0:
             ents.append(None); a += 2; continue
@@ -37,23 +42,32 @@ def table_entries(mem, tab, code, lo_code, hi_code=0x10000, deny=()):
     while ents and ents[-1] is None: ents.pop()
     return ents
 
-def run(romdir, which, extra=(), deny=()):
+def run(romdir, which, extra=(), deny=(), tab_counts=None):
     """deny: addresses known to be data; a jump table never points at one"""
     mem = D.build(romdir, which)
     # the main CPU's banked window 4000-7FFF holds only data, so its jump tables point at 8000 and up
     lo_code = 0x4000 if which == 'sub' else 0x8000
     # reset, NMI and IRQ; an unused vector points into the vector table itself
     entries = set(v for v in (mem.w(0xFFFE), mem.w(0xFFFC), mem.w(0xFFF8)) if v < 0xFFF0) | set(extra)
+    tab_counts = tab_counts or {}
     tables = {}
     while True:
         code, xref, subs = D.trace(mem, entries)
         new = False
-        for tab, site in find_tables(mem, code, lo_code).items():
-            ents = table_entries(mem, tab, code, lo_code, deny=deny)
+        found = find_tables(mem, code, lo_code)
+        stop_at = set(found) | set(tab_counts) | set(entries)
+        tables = {}
+        for tab in sorted(found):
+            site = found[tab]
+            max_e = tab_counts.get(tab, 128)
+            ents = table_entries(mem, tab, code, lo_code, deny=deny, max_ents=max_e, stop_at=stop_at)
+            if not ents: continue
             tables[tab] = (site, ents)
             for e in ents:
-                if e is not None and e not in entries:
-                    entries.add(e); new = True
+                if e is not None:
+                    stop_at.add(e)
+                    if e not in entries:
+                        entries.add(e); new = True
         if not new: break
     code, xref, subs = D.trace(mem, entries)
     for tab, (site, ents) in tables.items():

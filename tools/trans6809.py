@@ -1,0 +1,1531 @@
+#!/usr/bin/env python3
+"""Static MC6809 -> MC68000 transcoder for Psycho-Nics Oscar (main + sub CPUs).
+
+usage: trans6809.py <romdir> <symfile> <cov.pkl> <outdir>
+
+Reads the labelled, jump-table-resolved disassemblies from annotate.py and emits:
+  <outdir>/game_main.s   transcoded main CPU (du10) + jump tables + ROM data
+  <outdir>/game_sub.s    transcoded sub CPU (du11) + jump tables + ROM data
+  <outdir>/game_banks.s  ed09 banked map ROM (64KB, 4 x 16KB banks)
+
+Register convention (preserved across main and sub; interrupts off on A500):
+  d0.b  6809 A
+  d1.b  6809 B
+  d3.w  6809 X (16-bit virtual address)
+  d4.w  6809 Y (16-bit virtual address)
+  d5.w  6809 U (16-bit virtual address)
+  d2, d6, d7  scratch (d7 also used for temporary SR save/restore)
+  a3    6809 S data stack pointer (32-bit pointer inside oscar_ram)
+  a4    oscar_ram ($0000-$3FFF, 16KB virtual arcade RAM)
+  a5    active ROM high base ($8000-$FFFF: accessed via signed d16(a5) / (a5,d2.w))
+  a6    active ROM low base  ($4000-$7FFF: accessed via signed d16(a6) / (a6,d2.w))
+  a7    68000 hardware call stack (bsr/jsr/rts only)
+
+All 16-bit virtual memory loads/stores use two byte operations so odd addresses
+(e.g. 25-byte helper/enemy_shot records, LEAS -25,S) never trap on 68000.
+"""
+import sys, os, re, pickle, collections
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import annotate as AN
+import dis6809 as D
+
+# 6809 condition-code effects (approximate conservative liveness for optimal codegen)
+# Flags we care about: 'N', 'Z', 'V', 'C', 'X', 'H'
+# Note: on 68000, X mirrors 6809 C for ADC/SBC/ROL/ROR/DAA.
+BR_FLAGS = {
+    'BEQ': {'Z'}, 'BNE': {'Z'}, 'LBEQ': {'Z'}, 'LBNE': {'Z'},
+    'BMI': {'N'}, 'BPL': {'N'}, 'LBMI': {'N'}, 'LBPL': {'N'},
+    'BVS': {'V'}, 'BVC': {'V'}, 'LBVS': {'V'}, 'LBVC': {'V'},
+    'BCC': {'C'}, 'BCS': {'C'}, 'LBCC': {'C'}, 'LBCS': {'C'},
+    'BHI': {'C', 'Z'}, 'BLS': {'C', 'Z'}, 'LBHI': {'C', 'Z'}, 'LBLS': {'C', 'Z'},
+    'BGE': {'N', 'V'}, 'BLT': {'N', 'V'}, 'LBGE': {'N', 'V'}, 'LBLT': {'N', 'V'},
+    'BGT': {'N', 'Z', 'V'}, 'BLE': {'N', 'Z', 'V'}, 'LBGT': {'N', 'Z', 'V'}, 'LBLE': {'N', 'Z', 'V'},
+}
+OP_READ_FLAGS = {
+    'ADCA': {'X'}, 'ADCB': {'X'}, 'SBCA': {'X'}, 'SBCB': {'X'},
+    'ROLA': {'X'}, 'ROLB': {'X'}, 'ROL': {'X'},
+    'RORA': {'X'}, 'RORB': {'X'}, 'ROR': {'X'},
+    'DAA': {'X', 'H'},
+}
+OP_WRITE_FLAGS = {
+    'ADDA': {'N','Z','V','C','X','H'}, 'ADDB': {'N','Z','V','C','X','H'},
+    'ADCA': {'N','Z','V','C','X','H'}, 'ADCB': {'N','Z','V','C','X','H'},
+    'SUBA': {'N','Z','V','C','X'}, 'SUBB': {'N','Z','V','C','X'},
+    'SBCA': {'N','Z','V','C','X'}, 'SBCB': {'N','Z','V','C','X'},
+    'CMPA': {'N','Z','V','C'}, 'CMPB': {'N','Z','V','C'},
+    'ADDD': {'N','Z','V','C','X'}, 'SUBD': {'N','Z','V','C','X'},
+    'CMPD': {'N','Z','V','C'}, 'CMPX': {'N','Z','V','C'}, 'CMPY': {'N','Z','V','C'},
+    'CMPU': {'N','Z','V','C'}, 'CMPS': {'N','Z','V','C'},
+    'NEGA': {'N','Z','V','C','X'}, 'NEGB': {'N','Z','V','C','X'}, 'NEG': {'N','Z','V','C','X'},
+    'COMA': {'N','Z','V','C','X'}, 'COMB': {'N','Z','V','C','X'}, 'COM': {'N','Z','V','C','X'},
+    'LSLA': {'N','Z','V','C','X'}, 'LSLB': {'N','Z','V','C','X'}, 'LSL': {'N','Z','V','C','X'},
+    'ASRA': {'N','Z','C','X'}, 'ASRB': {'N','Z','C','X'}, 'ASR': {'N','Z','C','X'},
+    'LSRA': {'N','Z','C','X'}, 'LSRB': {'N','Z','C','X'}, 'LSR': {'N','Z','C','X'},
+    'ROLA': {'N','Z','V','C','X'}, 'ROLB': {'N','Z','V','C','X'}, 'ROL': {'N','Z','V','C','X'},
+    'RORA': {'N','Z','C','X'}, 'RORB': {'N','Z','C','X'}, 'ROR': {'N','Z','C','X'},
+    'CLRA': {'N','Z','V','C','X'}, 'CLRB': {'N','Z','V','C','X'}, 'CLR': {'N','Z','V','C','X'},
+    'DAA':  {'N','Z','C','X'},
+    'MUL':  {'Z','C','X'},
+    'INCA': {'N','Z','V'}, 'INCB': {'N','Z','V'}, 'INC': {'N','Z','V'},
+    'DECA': {'N','Z','V'}, 'DECB': {'N','Z','V'}, 'DEC': {'N','Z','V'},
+    'TSTA': {'N','Z','V'}, 'TSTB': {'N','Z','V'}, 'TST': {'N','Z','V'},
+    'ANDA': {'N','Z','V'}, 'ANDB': {'N','Z','V'},
+    'ORA':  {'N','Z','V'}, 'ORB':  {'N','Z','V'},
+    'EORA': {'N','Z','V'}, 'EORB': {'N','Z','V'},
+    'BITA': {'N','Z','V'}, 'BITB': {'N','Z','V'},
+    'LDA':  {'N','Z','V'}, 'LDB':  {'N','Z','V'}, 'LDD': {'N','Z','V'},
+    'LDX':  {'N','Z','V'}, 'LDY':  {'N','Z','V'}, 'LDU': {'N','Z','V'}, 'LDS': {'N','Z','V'},
+    'STA':  {'N','Z','V'}, 'STB':  {'N','Z','V'}, 'STD': {'N','Z','V'},
+    'STX':  {'N','Z','V'}, 'STY':  {'N','Z','V'}, 'STU': {'N','Z','V'}, 'STS': {'N','Z','V'},
+    'SEX':  {'N','Z','V'},
+    'LEAX': {'Z'}, 'LEAY': {'Z'},
+}
+
+ALL_FLAGS = {'N', 'Z', 'V', 'C', 'X', 'H'}
+
+
+def compute_liveness(code, subs):
+    """Inter-procedural backward dataflow analysis of live 6809 flags."""
+    addrs = sorted(code)
+    aset = set(addrs)
+    # Map each address to its owning routine (most recent sub entry <= a)
+    owner = {}
+    cur = None
+    for a in addrs:
+        if a in subs: cur = a
+        owner[a] = cur
+
+    succ = {}
+    callers_after = collections.defaultdict(list)
+    for a in addrs:
+        n, text, flow, tg, dref = code[a]
+        s = []
+        if flow == 'next':
+            if a + n in aset: s.append(a + n)
+        elif flow == 'cond':
+            if a + n in aset: s.append(a + n)
+            for t in tg:
+                if t in aset: s.append(t)
+        elif flow == 'jump':
+            for t in tg:
+                if t in aset: s.append(t)
+        elif flow == 'call':
+            if a + n in aset:
+                s.append(a + n)
+                for t in tg:
+                    callers_after[t].append(a + n)
+        succ[a] = s
+
+    live_in = {a: set() for a in addrs}
+    live_out = {a: set() for a in addrs}
+
+    # Fixed-point iteration including return flags propagated from call sites!
+    changed = True
+    while changed:
+        changed = False
+        # Compute flags live after calls to each routine
+        ret_flags = {}
+        for sub_a in subs:
+            rf = set()
+            for ret_site in callers_after.get(sub_a, ()):
+                rf |= live_in[ret_site]
+            # Indirect-called routines (in jump tables): conservatively keep N,Z if any indirect JSR needs flags
+            ret_flags[sub_a] = rf
+
+        for a in reversed(addrs):
+            n, text, flow, tg, dref = code[a]
+            mn = text.split()[0]
+            out_s = set()
+            if flow == 'stop':
+                out_s = set(ret_flags.get(owner[a], ()))
+            elif flow == 'ijump':
+                out_s = {'N', 'Z', 'V', 'C', 'X'}
+            elif flow == 'call':
+                # Assume callee may clobber all flags; caller's post-call flags were propagated to callee's RTS
+                out_s = set()
+                # Check if target is indirect JSR (not in tg): conservatively assume callee might consume flags? No.
+            else:
+                for s in succ[a]:
+                    out_s |= live_in[s]
+            use_s = set(BR_FLAGS.get(mn, ())) | set(OP_READ_FLAGS.get(mn, ()))
+            def_s = set(OP_WRITE_FLAGS.get(mn, ()))
+            in_s = use_s | (out_s - def_s)
+            if out_s != live_out[a] or in_s != live_in[a]:
+                live_out[a] = out_s
+                live_in[a] = in_s
+                changed = True
+    return live_in, live_out
+
+
+def parse_arg(arg):
+    """Parse dis6809 operand text into structured form."""
+    if not arg:
+        return ('inh', None)
+    if arg.startswith('#$'):
+        return ('imm', int(arg[2:], 16))
+    if arg.startswith('<$'):
+        return ('dir', int(arg[2:], 16))
+    if arg.startswith('$') and ',' not in arg:
+        return ('ext', int(arg[1:], 16))
+    indirect = False
+    inner = arg
+    if inner.startswith('[') and inner.endswith(']'):
+        indirect = True
+        inner = inner[1:-1]
+    # Indexed patterns
+    m = re.fullmatch(r',([XYUS])(\+\+|\+)', inner)
+    if m:
+        return ('idx_post', (m.group(1), len(m.group(2)), indirect))
+    m = re.fullmatch(r',(--|-)([XYUS])', inner)
+    if m:
+        return ('idx_pre', (m.group(2), len(m.group(1)), indirect))
+    m = re.fullmatch(r',([XYUS])', inner)
+    if m:
+        return ('idx_off', (m.group(1), 0, indirect))
+    m = re.fullmatch(r'(-?\d+),([XYUS])', inner)
+    if m:
+        return ('idx_off', (m.group(2), int(m.group(1)), indirect))
+    m = re.fullmatch(r'\$([0-9A-Fa-f]+),([XYUS])', inner)
+    if m:
+        v = int(m.group(1), 16)
+        if v >= 0x8000: v -= 0x10000
+        return ('idx_off', (m.group(2), v, indirect))
+    m = re.fullmatch(r'([ABD]),([XYUS])', inner)
+    if m:
+        return ('idx_reg', (m.group(2), m.group(1), indirect))
+    m = re.fullmatch(r'\$([0-9A-Fa-f]+),PCR', inner)
+    if m:
+        return ('idx_pcr', (int(m.group(1), 16), indirect))
+    if indirect and re.fullmatch(r'\$([0-9A-Fa-f]+)', inner):
+        return ('ext_ind', int(inner[1:], 16))
+    return ('raw', arg)
+
+
+REG16_MAP = {'X': 'd3', 'Y': 'd4', 'U': 'd5'}
+
+
+def compute_ram_regs(which, code, subs, jtabs, tables):
+    """Sound forward dataflow analysis: determine at each instruction whether X or Y
+    is guaranteed to hold a RAM address (< $4000).
+    Lattice: 0 = BOT (unvisited), 1 = RAM, 2 = TOP (maybe ROM).
+    """
+    addrs = sorted(code)
+    aset = set(addrs)
+    succ = {a: [] for a in addrs}
+    for a in addrs:
+        n, text, flow, tg, dref = code[a]
+        if flow in ('next', 'call'):
+            if a + n in aset: succ[a].append(a + n)
+        elif flow == 'cond':
+            if a + n in aset: succ[a].append(a + n)
+            for t in tg:
+                if t in aset: succ[a].append(t)
+        elif flow == 'jump':
+            for t in tg:
+                if t in aset: succ[a].append(t)
+
+    # Identify routines that preserve X or Y across calls
+    owner = {}
+    cur = None
+    for a in addrs:
+        if a in subs: cur = a
+        owner[a] = cur
+    sub_insns = collections.defaultdict(list)
+    for a in addrs:
+        if owner[a] is not None: sub_insns[owner[a]].append(a)
+
+    pres_x = set()
+    pres_y = set()
+    for sa, ial in sub_insns.items():
+        first_t = code[ial[0]][1]
+        saved_x = first_t.startswith('PSHS') and 'X' in first_t.split()[1].split(',')
+        saved_y = first_t.startswith('PSHS') and 'Y' in first_t.split()[1].split(',')
+        mod_x = mod_y = has_call = False
+        for ia in ial:
+            t = code[ia][1]; mn = t.split()[0]
+            if code[ia][2] in ('call', 'ijump') or mn == 'JSR': has_call = True
+            if mn in ('LDX','LEAX','ABX') or (mn in ('TFR','EXG') and 'X' in t) or (',X+' in t or ',-X' in t or ',--X' in t): mod_x = True
+            if mn in ('LDY','LEAY') or (mn in ('TFR','EXG') and 'Y' in t) or (',Y+' in t or ',-Y' in t or ',--Y' in t): mod_y = True
+        if not has_call and not mod_x: pres_x.add(sa)
+        if not has_call and not mod_y: pres_y.add(sa)
+        if saved_x and all(code[ia][1].startswith('PULS') and 'X' in code[ia][1] for ia in ial if code[ia][2] == 'stop'):
+            pres_x.add(sa)
+        if saved_y and all(code[ia][1].startswith('PULS') and 'Y' in code[ia][1] for ia in ial if code[ia][2] == 'stop'):
+            pres_y.add(sa)
+
+    # Seed entry states using jtabs (which includes syms ptrs like enemy_draw_tab!)
+    in_x = {a: 0 for a in addrs}
+    in_y = {a: 0 for a in addrs}
+    ram_x_entries = set()
+    ram_y_entries = set()
+    if which == 'sub':
+        # enemy_type_tab, pickup_tab, enemy_shot_type_tab and all enemy state sub-tables
+        for tab_a, ents in jtabs.items():
+            if tab_a not in (0x4092, 0x5FB2):
+                for e in ents:
+                    if e: ram_x_entries.add(e)
+    else:
+        # enemy_draw_tab, enemy_dying_draw_tab, pickup_draw_tab, enemy_shot_draw_tab
+        for tab_a in (0xB64B, 0xB6A3, 0xB6FB, 0xE5DD):
+            for e in jtabs.get(tab_a, ()):
+                if e:
+                    ram_x_entries.add(e)
+                    ram_y_entries.add(e)
+        # shot_type_tab, shot_wave_*_tab, helper_type_tab, helper_fire_tab, pickup_collect_tab
+        for tab_a in (0x993D, 0x9AA3, 0x9AAD, 0xA1C8, 0xA3A2, 0xA8BF):
+            for e in jtabs.get(tab_a, ()):
+                if e: ram_x_entries.add(e)
+
+    for a in subs:
+        in_x[a] = 1 if a in ram_x_entries else 2
+        in_y[a] = 1 if a in ram_y_entries else 2
+
+    # Build direct call edges so callees only called with RAM get RAM? Even simpler: intra-procedural is super fast & sound!
+    changed = True
+    while changed:
+        changed = False
+        for a in addrs:
+            vx, vy = in_x[a], in_y[a]
+            if vx == 0 and vy == 0: continue
+            n, text, flow, tg, dref = code[a]
+            parts = text.split(None, 1)
+            mn = parts[0]
+            arg = parts[1] if len(parts) > 1 else ''
+            kind, val = parse_arg(arg)
+            nx, ny = vx, vy
+
+            # Effects on X / Y
+            if mn == 'LDX':
+                nx = 1 if (kind == 'imm' and val < 0x4000) else 2
+            elif mn == 'LDY':
+                ny = 1 if (kind == 'imm' and val < 0x4000) else 2
+            elif mn == 'LEAX':
+                if kind in ('idx_off', 'idx_reg', 'idx_post', 'idx_pre'):
+                    src_r = val[0]
+                    if src_r == 'X': nx = vx
+                    elif src_r == 'Y': nx = vy
+                    elif src_r in ('U', 'S'): nx = 1 if (which == 'sub' or a < 0xF8F3) else 2
+                    else: nx = 2
+                else:
+                    nx = 2
+            elif mn == 'LEAY':
+                if kind in ('idx_off', 'idx_reg', 'idx_post', 'idx_pre'):
+                    src_r = val[0]
+                    if src_r == 'X': ny = vx
+                    elif src_r == 'Y': ny = vy
+                    elif src_r in ('U', 'S'): ny = 1 if (which == 'sub' or a < 0xF8F3) else 2
+                    else: ny = 2
+                else:
+                    ny = 2
+            elif mn == 'TFR':
+                r1, r2 = arg.split(',')
+                sv = vx if r1 == 'X' else (vy if r1 == 'Y' else (1 if r1 in ('U','S') and (which == 'sub' or a < 0xF8F3) else 2))
+                if r2 == 'X': nx = sv
+                elif r2 == 'Y': ny = sv
+            elif mn == 'EXG':
+                r1, r2 = arg.split(',')
+                if 'X' in (r1, r2): nx = 2
+                if 'Y' in (r1, r2): ny = 2
+            elif mn == 'PULS':
+                rs = arg.split(',')
+                if 'X' in rs: nx = 2
+                if 'Y' in rs: ny = 2
+            elif flow == 'call':
+                # Direct call: preserve X/Y only if callee is proven to preserve it
+                t = tg[0] if tg else None
+                if t not in pres_x: nx = 2
+                if t not in pres_y: ny = 2
+            elif mn == 'JSR':
+                # Indirect JSR: clobbers X and Y
+                nx = 2; ny = 2
+
+            for s in succ[a]:
+                if nx > in_x[s]:
+                    in_x[s] = nx; changed = True
+                if ny > in_y[s]:
+                    in_y[s] = ny; changed = True
+
+    return {a for a, v in in_x.items() if v == 1}, {a for a, v in in_y.items() if v == 1}
+
+
+class Transcoder:
+    def __init__(self, which, st, mem):
+        self.which = which
+        self.pfx = 'm' if which == 'main' else 's'
+        self.st = st
+        self.mem = mem
+        self.code = st['code']
+        self.syms = st['syms']
+        self.tables = st['tables']
+        self.live_in, self.live_out = compute_liveness(self.code, st['subs'])
+        self.out = []
+        self.uid = 0
+        self.cur_addr = 0
+        self.jtabs = {}  # tab_addr -> (label, list_of_targets)
+        self._prepare_jtabs()
+        self.ram_x, self.ram_y = compute_ram_regs(which, self.code, st['subs'], self.jtabs, self.tables)
+        self._build_paged_rom()
+
+    def _is_dead_selftest(self, a):
+        if self.which == 'main':
+            return a >= 0xF8F3 or (0x8048 <= a < 0x8059)
+        return (0x5CFD <= a < 0x5D33) or a >= 0xF937 or (0x4002 <= a < 0x4017)
+
+    def _build_paged_rom(self):
+        """Pack only 64-byte ROM pages containing non-code data, eliminating dead 6809 opcodes."""
+        lo = 0x8000 if self.which == 'main' else 0x4000
+        hi = 0xF8F3 if self.which == 'main' else 0xF937
+        code_b = set()
+        for a, c in self.code.items():
+            if lo <= a < hi:
+                code_b.update(range(a, a + c[0]))
+        data_b = set(range(lo, hi)) - code_b
+        # Also include any static ROM dref targets in active gameplay code
+        for a, (n, text, flow, tg, dref) in self.code.items():
+            if self._is_dead_selftest(a): continue
+            if dref is not None and lo <= dref < hi and not text.startswith(('JMP', 'JSR')):
+                data_b.add(dref)
+                if dref + 1 < hi: data_b.add(dref + 1)
+        self.rom_lo = lo
+        self.page_ofs = []
+        self.packed_rom = bytearray()
+        for p in range(lo, 0x10000, 64):
+            if any(x in data_b for x in range(p, p + 64)):
+                self.page_ofs.append(len(self.packed_rom))
+                for x in range(p, p + 64):
+                    self.packed_rom.append(self.mem.b(x))
+            else:
+                self.page_ofs.append(0)
+        assert len(self.packed_rom) < 32768, f'{self.which} packed ROM too big: {len(self.packed_rom)}'
+
+    def _rom_packed_ofs(self, addr):
+        idx = (addr - self.rom_lo) >> 6
+        return self.page_ofs[idx] + (addr & 63)
+
+    def lbl(self, addr):
+        return f'{self.pfx}_{addr:04X}'
+
+    def nxt_id(self):
+        self.uid += 1
+        return f'.l{self.uid}'
+
+    def emit(self, line):
+        self.out.append(line)
+
+    def _prepare_jtabs(self):
+        # Build 68000 jump tables for all ptrs tables in syms + autotrace tables
+        # Group dual-tables in sub where T1 immediately precedes T2
+        all_tabs = {}
+        for tab, (site, ents) in self.tables.items():
+            all_tabs[tab] = list(ents)
+        for a, s in self.syms.items():
+            if s.kind == 'ptrs' and self.mem.has(a) and s.count and a < 0xFFF0:
+                ents = []
+                for i in range(s.count):
+                    w = self.mem.w(a + 2 * i)
+                    ents.append(w if w >= 0x4000 else None)
+                all_tabs[a] = ents
+        # Map each indirect JMP/JSR site to its table base(s)
+        self.site_tables = {}
+        addrs = sorted(self.code)
+        idx = {a: i for i, a in enumerate(addrs)}
+        for a in addrs:
+            n, text, flow, tg, dref = self.code[a]
+            m = re.match(r'(JMP|JSR)\s+\[([ABD]),([XYU])\]', text)
+            if m:
+                reg = m.group(3)
+                found = []
+                for j in range(idx[a] - 1, max(idx[a] - 14, -1), -1):
+                    ja = addrs[j]
+                    _, t, jf, _, _ = self.code[ja]
+                    if jf in ('stop', 'jump', 'ijump'): break
+                    mm = re.match(r'LD%s\s+#\$([0-9A-F]{4})' % reg, t)
+                    if mm:
+                        tb = int(mm.group(1), 16)
+                        if tb in all_tabs:
+                            found.append(tb)
+                found = sorted(set(found))
+                assert found, f'{self.which} {a:04X}: no jump table found for {text}'
+                # If multiple tables (dual-table pattern), verify they are contiguous
+                if len(found) == 2:
+                    t1, t2 = found
+                    assert t1 + 2 * len(all_tabs[t1]) == t2, f'non-contiguous dual table {t1:04X}, {t2:04X}'
+                    comb = all_tabs[t1] + all_tabs[t2]
+                    self.jtabs[t1] = comb
+                    self.site_tables[a] = ('dual', t1, reg, m.group(2))
+                else:
+                    t1 = found[0]
+                    if t1 not in self.jtabs:
+                        self.jtabs[t1] = all_tabs[t1]
+                    self.site_tables[a] = ('single', t1, reg, m.group(2))
+            elif text == 'JSR   [1,U]':
+                # Known 4 sites in main: B5C8 (B64B, 1,Y), B5E9 (B6FB, 2,Y), B617 (B6A3, 1,Y), E591 (E5DD, 1,Y)
+                known = {
+                    0xB5C8: (0xB64B, 1),
+                    0xB5E9: (0xB6FB, 2),
+                    0xB617: (0xB6A3, 1),
+                    0xE591: (0xE5DD, 1),
+                }
+                assert a in known, f'unexpected JSR [1,U] at {a:04X}'
+                t1, yoff = known[a]
+                if t1 not in self.jtabs:
+                    self.jtabs[t1] = all_tabs[t1]
+                self.site_tables[a] = ('u1_y', t1, yoff, None)
+
+    def _reg_is_ram(self, reg):
+        if reg == 'U': return self.which == 'sub' or self.cur_addr < 0xF8F3
+        if reg == 'X': return self.cur_addr in self.ram_x
+        if reg == 'Y': return self.cur_addr in self.ram_y
+        return False
+
+    def _ea_to_a0(self, kind, val, is_write=False, is_word=False):
+        """Compute effective address into a0, OR return a direct 68000 EA string.
+        Never touches d0, d1, d3, d4, d5, a3, a4, a5, a6, or X flag.
+        """
+        if kind == 'dir':
+            return f'${val:02X}(a4)'
+        if kind == 'ext':
+            if val < 0x3C00:
+                return f'${val:04X}(a4)'
+            if val >= self.rom_lo:
+                pofs = self._rom_packed_ofs(val)
+                return f'${pofs:04X}(a5)'
+            if val >= 0x4000:
+                return f'${val:04X}(a6)'
+            return None
+
+        # Fast direct 68000 (d8,An,Dn.w) for RAM writes and proven-RAM X/Y/U accesses!
+        if kind == 'idx_off':
+            reg, off, ind = val
+            if reg == 'S' and not ind:
+                return f'{off}(a3)' if off else '(a3)'
+            max_off = 126 if is_word else 127
+            is_ram = is_write or self._reg_is_ram(reg)
+            if not ind and reg != 'S' and -128 <= off <= max_off and is_ram:
+                r = REG16_MAP[reg]
+                return f'{off}(a4,{r}.w)' if off else f'(a4,{r}.w)'
+            if reg == 'S':
+                self.emit(f'\tmove.b\t{off}(a3),d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit(f'\tmove.b\t{off+1}(a3),d2')
+            else:
+                r = REG16_MAP[reg]
+                if off:
+                    self.emit(f'\tmovea.w\t{r},a0')
+                    if -8 <= off <= 8:
+                        self.emit(f'\t{"addq" if off > 0 else "subq"}.w\t#{abs(off)},a0')
+                    else:
+                        self.emit(f'\tadda.w\t#{off},a0')
+                    self.emit('\tmove.w\ta0,d2')
+                else:
+                    self.emit(f'\tmove.w\t{r},d2')
+                if ind:
+                    self._resolve_d2_to_a0(is_write=is_ram)
+                    self.emit('\tmove.b\t(a0),d2')
+                    self.emit('\trol.w\t#8,d2')
+                    self.emit('\tmove.b\t1(a0),d2')
+                    self._resolve_d2_to_a0(is_write=is_write)
+                    return None
+            self._resolve_d2_to_a0(is_write=is_ram)
+            return None
+
+        if kind == 'idx_post':
+            reg, step, ind = val
+            if reg == 'S' and not ind:
+                self.emit('\tmove.l\ta3,a0')
+                self.emit(f'\taddq.l\t#{step},a3')
+                return None
+            r = REG16_MAP[reg]
+            is_ram = is_write or (self._reg_is_ram(reg) and not ind)
+            self.emit(f'\tmove.w\t{r},d2')
+            self.emit(f'\tmovea.w\t{r},a0')
+            self.emit(f'\taddq.w\t#{step},a0')
+            self.emit(f'\tmove.w\ta0,{r}')
+            if ind:
+                self._resolve_d2_to_a0(is_write=self._reg_is_ram(reg))
+                self.emit('\tmove.b\t(a0),d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\t1(a0),d2')
+            self._resolve_d2_to_a0(is_write=is_ram)
+            return None
+
+        if kind == 'idx_pre':
+            reg, step, ind = val
+            if reg == 'S' and not ind:
+                self.emit(f'\tsubq.l\t#{step},a3')
+                return '(a3)'
+            r = REG16_MAP[reg]
+            is_ram = is_write or (self._reg_is_ram(reg) and not ind)
+            self.emit(f'\tmovea.w\t{r},a0')
+            self.emit(f'\tsubq.w\t#{step},a0')
+            self.emit(f'\tmove.w\ta0,{r}')
+            self.emit(f'\tmove.w\ta0,d2')
+            if ind:
+                self._resolve_d2_to_a0(is_write=self._reg_is_ram(reg))
+                self.emit('\tmove.b\t(a0),d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\t1(a0),d2')
+            self._resolve_d2_to_a0(is_write=is_ram)
+            return None
+
+        if kind == 'idx_reg':
+            reg, acc, ind = val
+            if acc == 'A':
+                self.emit('\tmove.b\td0,d2')
+                self.emit('\text.w\td2')
+            elif acc == 'B':
+                self.emit('\tmove.b\td1,d2')
+                self.emit('\text.w\td2')
+            elif acc == 'D':
+                self.emit('\tmove.b\td0,d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\td1,d2')
+            if reg == 'S':
+                self.emit('\tlea\t(a3,d2.w),a0')
+                if ind:
+                    self.emit('\tmove.b\t(a0),d2')
+                    self.emit('\trol.w\t#8,d2')
+                    self.emit('\tmove.b\t1(a0),d2')
+                    self._resolve_d2_to_a0(is_write=is_write)
+                return None
+            r = REG16_MAP[reg]
+            is_ram = is_write or (self._reg_is_ram(reg) and not ind)
+            self.emit('\tmovea.w\td2,a0')
+            self.emit(f'\tadda.w\t{r},a0')
+            self.emit('\tmove.w\ta0,d2')
+            if ind:
+                self._resolve_d2_to_a0(is_write=self._reg_is_ram(reg))
+                self.emit('\tmove.b\t(a0),d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\t1(a0),d2')
+            self._resolve_d2_to_a0(is_write=is_ram)
+            return None
+
+        raise RuntimeError(f'Unsupported EA {kind} {val}')
+
+    def _resolve_d2_to_a0(self, is_write=False):
+        """Translate 16-bit virtual address in d2.w to 32-bit pointer in a0."""
+        if is_write:
+            self.emit('\tlea\t(a4,d2.w),a0')
+            return
+        self.emit(f'\tjsr\t_oscar_rd_a0_{self.pfx}')
+
+    def _ea_for_lea(self, kind, val):
+        """Compute 16-bit virtual address into d2.w (for LEAX/LEAY/LEAU) without clobbering X."""
+        if kind == 'idx_off':
+            reg, off, ind = val
+            assert not ind
+            if reg == 'S':
+                self.emit('\tmove.l\ta3,a0')
+                self.emit('\tsuba.l\ta4,a0')
+            else:
+                self.emit(f'\tmovea.w\t{REG16_MAP[reg]},a0')
+            if off:
+                if -8 <= off <= 8:
+                    self.emit(f'\t{"addq" if off > 0 else "subq"}.w\t#{abs(off)},a0')
+                else:
+                    self.emit(f'\tadda.w\t#{off},a0')
+            self.emit('\tmove.w\ta0,d2')
+            return
+        if kind == 'idx_reg':
+            reg, acc, ind = val
+            assert not ind
+            if acc == 'A':
+                self.emit('\tmove.b\td0,d2')
+                self.emit('\text.w\td2')
+            elif acc == 'B':
+                self.emit('\tmove.b\td1,d2')
+                self.emit('\text.w\td2')
+            else:
+                self.emit('\tmove.b\td0,d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\td1,d2')
+            self.emit('\tmovea.w\td2,a0')
+            self.emit(f'\tadda.w\t{REG16_MAP[reg]},a0')
+            self.emit('\tmove.w\ta0,d2')
+            return
+        if kind == 'idx_post':
+            reg, step, ind = val
+            assert not ind
+            r = REG16_MAP[reg]
+            self.emit(f'\tmove.w\t{r},d2')
+            self.emit(f'\tmovea.w\t{r},a0')
+            self.emit(f'\taddq.w\t#{step},a0')
+            self.emit(f'\tmove.w\ta0,{r}')
+            return
+        if kind == 'idx_pre':
+            reg, step, ind = val
+            assert not ind
+            r = REG16_MAP[reg]
+            self.emit(f'\tmovea.w\t{r},a0')
+            self.emit(f'\tsubq.w\t#{step},a0')
+            self.emit(f'\tmove.w\ta0,{r}')
+            self.emit('\tmove.w\ta0,d2')
+            return
+        raise RuntimeError(f'Unsupported LEA EA {kind} {val}')
+
+    def _read16_to(self, kind, val, dst_reg):
+        """Read 16-bit big-endian value from EA into dst_reg.w (alignment-safe, preserves X)."""
+        if kind == 'imm':
+            self.emit(f'\tmove.w\t#${val:04X},{dst_reg}')
+            return
+        ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
+        if ea is not None:
+            ea_hi, ea_lo = self._offset_ea_pair(ea)
+            self.emit(f'\tmove.b\t{ea_hi},{dst_reg}')
+            self.emit(f'\trol.w\t#8,{dst_reg}')
+            self.emit(f'\tmove.b\t{ea_lo},{dst_reg}')
+        else:
+            self.emit(f'\tmove.b\t(a0),{dst_reg}')
+            self.emit(f'\trol.w\t#8,{dst_reg}')
+            self.emit(f'\tmove.b\t1(a0),{dst_reg}')
+
+    def _offset_ea_pair(self, ea):
+        """Given '$1234(a4)', '-$1234(a5)', '4(a3)', '(a3)', '4(a4,d3.w)', '(a4,d3.w)', return (hi, lo)."""
+        if ea == '(a3)':
+            return ('(a3)', '1(a3)')
+        m = re.fullmatch(r'(-?\d*)\((a\d,d\d\.w)\)', ea)
+        if m:
+            off_s, inner = m.groups()
+            v = int(off_s) if off_s else 0
+            return (f'{v}({inner})' if v else f'({inner})', f'{v+1}({inner})')
+        m = re.fullmatch(r'(-?)(\$[0-9A-Fa-f]+|\d+)\((a\d)\)', ea)
+        assert m, f'unexpected ea {ea}'
+        sign, num, reg = m.groups()
+        v = int(num[1:], 16) if num.startswith('$') else int(num)
+        if sign == '-': v = -v
+        v2 = v + 1
+        def fmt(x):
+            if x == 0: return f'({reg})'
+            if x < 0: return f'-${-x:04X}({reg})'
+            return f'${x:04X}({reg})'
+        return (fmt(v), fmt(v2))
+
+    def _write16_from(self, kind, val, src_reg):
+        """Write 16-bit value in src_reg.w to EA (alignment-safe, uses d6 scratch)."""
+        ea = self._ea_to_a0(kind, val, is_write=True, is_word=True)
+        self.emit(f'\tmove.w\t{src_reg},d6')
+        self.emit('\tror.w\t#8,d6')
+        if ea is not None:
+            ea_hi, ea_lo = self._offset_ea_pair(ea)
+            self.emit(f'\tmove.b\td6,{ea_hi}')
+            self.emit(f'\tmove.b\t{src_reg},{ea_lo}')
+        else:
+            self.emit('\tmove.b\td6,(a0)')
+            self.emit(f'\tmove.b\t{src_reg},1(a0)')
+
+    def _emit_hw_read8(self, addr, dst_reg):
+        """Handle static 8-bit hardware read from $3C00-$3FFF."""
+        if addr == 0x3C00:
+            self.emit(f'\tmove.b\t_oscar_in0,{dst_reg}')
+        elif addr == 0x3C01:
+            self.emit(f'\tmove.b\t_oscar_in1,{dst_reg}')
+        elif addr == 0x3C02:
+            # Toggle vblank bit 7 on every poll so vblank-wait loops exit cleanly
+            self.emit('\teor.b\t#$80,_oscar_vblank')
+            self.emit(f'\tmove.b\t_oscar_in2,{dst_reg}')
+            self.emit(f'\tor.b\t_oscar_vblank,{dst_reg}')
+        elif addr == 0x3C03:
+            self.emit(f'\tmove.b\t_oscar_dsw0,{dst_reg}')
+        elif addr == 0x3C04:
+            self.emit(f'\tmove.b\t_oscar_dsw1,{dst_reg}')
+        else:
+            self.emit(f'\tmove.b\t#$FF,{dst_reg}')
+
+    def _emit_hw_write8(self, addr, src_reg):
+        """Handle static 8-bit hardware write to $3C00-$3FFF."""
+        if 0x3C00 <= addr < 0x3C08:
+            # BAC06 control register
+            self.emit(f'\tmove.b\t{src_reg},_oscar_ctrl+{(addr & 7) >> 1}')
+        elif addr == 0x3C80:
+            # SPRITE_DMA: latch sprite_ram ($3000-$37FF) into oscar_sprbuf
+            self.emit('\tjsr\t_oscar_sprite_dma')
+        elif addr == 0x3D00:
+            # BANK switch (main CPU): update a6 to selected 16KB bank of ed09
+            self.emit(f'\tmove.b\t{src_reg},d2')
+            self.emit('\tjsr\t_oscar_set_bank')
+        elif addr == 0x3D80:
+            # SOUND_LATCH
+            self.emit(f'\tmove.b\t{src_reg},_oscar_last_sound')
+        elif addr == 0x3E00:
+            pass  # COIN_CLR
+        elif addr == 0x3E80:
+            # SUB_IRQ_ON: if sub_cmd < 0 (bit 7 set, e.g. $80 stage setup), run sub command now!
+            lskip = self.nxt_id()
+            self.emit('\ttst.b\t$11(a4)')
+            self.emit(f'\tbpl.s\t{lskip}')
+            self.emit('\tjsr\t_oscar_sub_command')
+            self.emit(f'{lskip}:')
+        elif addr == 0x3E81:
+            pass  # MAIN_IRQ_OFF
+        elif addr == 0x3E82:
+            # MAIN_IRQ_ON (from sub): invoke main's irq_handler (plays sound or calls score_add!)
+            self.emit('\tjsr\t_oscar_main_irq')
+        elif addr == 0x3E83:
+            pass  # SUB_IRQ_OFF
+        else:
+            pass
+
+    def _emit_hw_write16_d(self, addr):
+        """Handle static 16-bit STD write to $3C10 (scroll X) or $3C12 (scroll Y)."""
+        if addr == 0x3C10:
+            self.emit('\tmove.b\td0,_oscar_scroll_x')
+            self.emit('\tmove.b\td1,_oscar_scroll_x+1')
+        elif addr == 0x3C12:
+            self.emit('\tmove.b\td0,_oscar_scroll_y')
+            self.emit('\tmove.b\td1,_oscar_scroll_y+1')
+        else:
+            self._emit_hw_write8(addr, 'd0')
+            self._emit_hw_write8(addr + 1, 'd1')
+
+    def _save_cx(self):
+        self.emit('\tmove.w\tsr,d7')
+
+    def _restore_c(self, need_nzv):
+        if not need_nzv:
+            self.emit('\tmove.w\td7,ccr')
+        else:
+            self.emit('\tmove.w\tsr,d6')
+            self.emit('\tandi.w\t#$11,d7')
+            self.emit('\tandi.w\t#$0E,d6')
+            self.emit('\tor.w\td7,d6')
+            self.emit('\tmove.w\td6,ccr')
+
+    def transcode_insn(self, a):
+        self.cur_addr = a
+        n, text, flow, tg, dref = self.code[a]
+        parts = text.split(None, 1)
+        mn = parts[0]
+        arg = parts[1] if len(parts) > 1 else ''
+        live_after = self.live_out[a]
+        need_nzv = bool(live_after & {'N', 'Z', 'V'})
+        need_c = 'C' in live_after
+        need_x = 'X' in live_after
+        need_cx = need_c or need_x
+        need_h = 'H' in live_after
+
+        # --- Special lockstep hooks in main/sub ---
+        if self.which == 'main':
+            # In frame ($897F):
+            #   L89AC: wait for sub_ack >= 1 -> invoke sub_phase1() + sub_phase2() synchronously!
+            #   (On real hardware sub finishes shots_hit_enemies right after sub_ack=1, before main draws enemies/shots.)
+            if a == 0x89AC:
+                self.emit('\tjsr\t_oscar_sub_phase1')
+                self.emit('\tjsr\t_oscar_sub_phase2')
+            # Skip idle_count spin wait in vblank_wait ($EE1A-$EE26 and $EEF0-$EEF5)
+            # Note: $3C02 toggle already exits them in 1-2 loops! Leaving intact is even simpler,
+            # and for lockstep verification we can sync idle_count cleanly via hook at EE28.
+            if a == 0xEE28:
+                self.emit('\tjsr\t_oscar_vblank_hook')
+            # Skip JSR $1800 (RAM self-test/title code copied by sub)
+            if mn == 'JSR' and arg == '$1800':
+                self.emit('\t; skipped JSR $1800 (RAM code)')
+                return
+        if self.which == 'sub':
+            # Skip sub's boot idle loop / irq_frame wait; we call phase1/phase2/command directly
+            pass
+
+        kind, val = parse_arg(arg)
+
+        # ---- Branches ----
+        BR_MAP = {
+            'BRA': 'bra', 'LBRA': 'bra',
+            'BRN': None, 'LBRN': None,
+            'BEQ': 'beq', 'LBEQ': 'beq', 'BNE': 'bne', 'LBNE': 'bne',
+            'BMI': 'bmi', 'LBMI': 'bmi', 'BPL': 'bpl', 'LBPL': 'bpl',
+            'BVS': 'bvs', 'LBVS': 'bvs', 'BVC': 'bvc', 'LBVC': 'bvc',
+            'BCC': 'bcc', 'LBCC': 'bcc', 'BCS': 'bcs', 'LBCS': 'bcs',
+            'BHI': 'bhi', 'LBHI': 'bhi', 'BLS': 'bls', 'LBLS': 'bls',
+            'BGE': 'bge', 'LBGE': 'bge', 'BLT': 'blt', 'LBLT': 'blt',
+            'BGT': 'bgt', 'LBGT': 'bgt', 'BLE': 'ble', 'LBLE': 'ble',
+        }
+        if mn in BR_MAP:
+            m68 = BR_MAP[mn]
+            if m68 is None:
+                return
+            t = tg[0]
+            self.emit(f'\t{m68}\t{self.lbl(t)}')
+            return
+        if mn in ('BSR', 'LBSR'):
+            self.emit(f'\tbsr\t{self.lbl(tg[0])}')
+            return
+        if mn == 'RTS':
+            self.emit('\trts')
+            return
+        if mn == 'RTI':
+            self.emit('\trts')
+            return
+        if mn == 'NOP':
+            return
+        if mn in ('ORCC', 'ANDCC'):
+            # Only used for IRQ mask ($FF / $EF) at boot
+            return
+
+        # ---- Direct / Indirect JMP & JSR ----
+        if mn in ('JMP', 'JSR'):
+            op68 = 'jmp' if mn == 'JMP' else 'jsr'
+            if kind == 'ext':
+                self.emit(f'\t{op68}\t{self.lbl(val)}')
+                return
+            # Indirect jump table dispatch!
+            assert a in self.site_tables, f'{self.which} {a:04X}: unhandled indirect {text}'
+            mode, tab_addr, reg_or_off, acc = self.site_tables[a]
+            jlab = f'{self.pfx}_jtab_{tab_addr:04X}'
+            if mode == 'single':
+                # acc is 'A' or 'B' holding 2 * index (signed byte on 6809)
+                areg = 'd0' if acc == 'A' else 'd1'
+                self.emit(f'\tmove.b\t{areg},d2')
+                self.emit('\text.w\td2')
+                self.emit('\tadd.w\td2,d2')
+                self.emit(f'\tlea\t{jlab},a0')
+                self.emit('\tmove.l\t(a0,d2.w),a0')
+                self.emit(f'\t{op68}\t(a0)')
+                return
+            if mode == 'dual':
+                # Y/X holds either tab_addr (T1) or T2; offset = (reg - tab_addr) + signext(acc)
+                areg = 'd0' if acc == 'A' else 'd1'
+                rreg = REG16_MAP[reg_or_off]
+                self.emit(f'\tmove.b\t{areg},d2')
+                self.emit('\text.w\td2')
+                self.emit(f'\tadd.w\t{rreg},d2')
+                self.emit(f'\tsub.w\t#${tab_addr:04X},d2')
+                self.emit('\tadd.w\td2,d2')
+                self.emit(f'\tlea\t{jlab},a0')
+                self.emit('\tmove.l\t(a0,d2.w),a0')
+                self.emit(f'\t{op68}\t(a0)')
+                return
+            if mode == 'u1_y':
+                # JSR [1,U] in main: index is byte at reg_or_off(Y) (in RAM!)
+                yoff = reg_or_off
+                self.emit('\tmoveq\t#0,d2')
+                self.emit(f'\tmove.b\t{yoff}(a4,d4.w),d2')
+                self.emit('\tlsl.w\t#2,d2')
+                self.emit(f'\tlea\t{jlab},a0')
+                self.emit('\tmove.l\t(a0,d2.w),a0')
+                self.emit(f'\t{op68}\t(a0)')
+                return
+
+        # ---- 8-bit Loads & Stores (preserve C/X on 6809; 68000 move.b preserves X, clears C!) ----
+        if mn in ('LDA', 'LDB'):
+            reg = 'd0' if mn == 'LDA' else 'd1'
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            if kind == 'imm':
+                self.emit(f'\tmove.b\t#${val:02X},{reg}')
+            elif kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_read8(val, reg)
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=False)
+                self.emit(f'\tmove.b\t{ea or "(a0)"},{reg}')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn in ('STA', 'STB'):
+            reg = 'd0' if mn == 'STA' else 'd1'
+            save_c = need_c
+            if save_c: self._save_cx()
+            if kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_write8(val, reg)
+                if need_nzv: self.emit(f'\ttst.b\t{reg}')
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=True)
+                self.emit(f'\tmove.b\t{reg},{ea or "(a0)"}')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        # ---- 16-bit Loads & Stores ----
+        if mn == 'LDD':
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            if kind == 'imm':
+                self.emit(f'\tmove.b\t#${(val >> 8) & 0xFF:02X},d0')
+                self.emit(f'\tmove.b\t#${val & 0xFF:02X},d1')
+                if need_nzv:
+                    self.emit(f'\tmove.w\t#${val:04X},d2')
+                    self.emit('\ttst.w\td2')
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=False, is_word=True)
+                if ea is not None:
+                    ea_hi, ea_lo = self._offset_ea_pair(ea)
+                    self.emit(f'\tmove.b\t{ea_hi},d0')
+                    self.emit(f'\tmove.b\t{ea_lo},d1')
+                else:
+                    self.emit('\tmove.b\t(a0),d0')
+                    self.emit('\tmove.b\t1(a0),d1')
+                if need_nzv:
+                    self.emit('\tmove.b\td0,d2')
+                    self.emit('\trol.w\t#8,d2')
+                    self.emit('\tmove.b\td1,d2')
+                    self.emit('\ttst.w\td2')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn == 'STD':
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            if kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_write16_d(val)
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=True, is_word=True)
+                if ea is not None:
+                    ea_hi, ea_lo = self._offset_ea_pair(ea)
+                    self.emit(f'\tmove.b\td0,{ea_hi}')
+                    self.emit(f'\tmove.b\td1,{ea_lo}')
+                else:
+                    self.emit('\tmove.b\td0,(a0)')
+                    self.emit('\tmove.b\td1,1(a0)')
+            if need_nzv:
+                self.emit('\tmove.b\td0,d2')
+                self.emit('\trol.w\t#8,d2')
+                self.emit('\tmove.b\td1,d2')
+                self.emit('\ttst.w\td2')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn in ('LDX', 'LDY', 'LDU'):
+            reg = REG16_MAP[mn[2]]
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            self._read16_to(kind, val, reg)
+            if need_nzv: self.emit(f'\ttst.w\t{reg}')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn == 'LDS':
+            self._read16_to(kind, val, 'd2')
+            self.emit('\tlea\t(a4,d2.w),a3')
+            if need_nzv: self.emit('\ttst.w\td2')
+            return
+
+        if mn in ('STX', 'STY', 'STU'):
+            reg = REG16_MAP[mn[2]]
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            self._write16_from(kind, val, reg)
+            if need_nzv: self.emit(f'\ttst.w\t{reg}')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn == 'STS':
+            self.emit('\tmove.l\ta3,d2')
+            self.emit('\tsub.l\ta4,d2')
+            self._write16_from(kind, val, 'd2')
+            if need_nzv: self.emit('\ttst.w\td2')
+            return
+
+        # ---- LEA ----
+        if mn in ('LEAX', 'LEAY', 'LEAU'):
+            reg = REG16_MAP[mn[3]]
+            save_c = need_c or (mn == 'LEAU' and need_nzv) or (mn in ('LEAX', 'LEAY') and bool(live_after & {'N', 'V'}))
+            if save_c: self._save_cx()
+            self._ea_for_lea(kind, val)
+            self.emit(f'\tmove.w\td2,{reg}')
+            if mn in ('LEAX', 'LEAY') and 'Z' in live_after:
+                self.emit(f'\ttst.w\t{reg}')
+                if save_c:
+                    self.emit('\tmove.w\tsr,d6')
+                    self.emit('\tandi.w\t#$1B,d7')  # keep old X,N,V,C
+                    self.emit('\tandi.w\t#$04,d6')  # keep new Z
+                    self.emit('\tor.w\td7,d6')
+                    self.emit('\tmove.w\td6,ccr')
+            elif save_c:
+                self.emit('\tmove.w\td7,ccr')
+            return
+
+        if mn == 'LEAS':
+            assert kind == 'idx_off' and val[0] == 'S' and not val[2]
+            off = val[1]
+            if off:
+                self.emit(f'\tlea\t{off}(a3),a3')
+            return
+
+        # ---- 8-bit ALU ----
+        ALU8 = {
+            'ADDA': ('add.b', 'd0'), 'ADDB': ('add.b', 'd1'),
+            'SUBA': ('sub.b', 'd0'), 'SUBB': ('sub.b', 'd1'),
+            'CMPA': ('cmp.b', 'd0'), 'CMPB': ('cmp.b', 'd1'),
+            'ANDA': ('and.b', 'd0'), 'ANDB': ('and.b', 'd1'),
+            'ORA':  ('or.b',  'd0'), 'ORB':  ('or.b',  'd1'),
+            'EORA': ('eor.b', 'd0'), 'EORB': ('eor.b', 'd1'),
+        }
+        if mn in ALU8:
+            op68, reg = ALU8[mn]
+            pres_c = mn in ('ANDA','ANDB','ORA','ORB','EORA','EORB') and need_c
+            if pres_c: self.emit('\tmove.w\tsr,d7')
+            # Load operand
+            if kind == 'imm':
+                src = f'#${val:02X}'
+            elif kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_read8(val, 'd2')
+                src = 'd2'
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=False)
+                src = ea or '(a0)'
+            if mn in ('ADDA', 'ADDB') and need_h:
+                # Capture exact 6809 H = ((old ^ op ^ res) & $10) for DAA!
+                self.emit(f'\tmove.b\t{src},d6')
+                self.emit(f'\tmove.b\t{reg},d2')
+                self.emit(f'\teor.b\td6,d2')
+                self.emit(f'\tadd.b\td6,{reg}')
+                self.emit('\tmove.w\tsr,d7')
+                self.emit(f'\teor.b\t{reg},d2')
+                self.emit('\tandi.b\t#$10,d2')
+                self.emit('\tmove.b\td2,_oscar_h')
+                self.emit('\tmove.w\td7,ccr')
+                return
+            if op68 == 'eor.b' and src != 'd2' and not src.startswith('#'):
+                # 68000 eor.b only supports Dn,<ea> or #imm,<ea>, NOT <ea>,Dn!
+                self.emit(f'\tmove.b\t{src},d2')
+                src = 'd2'
+            if src.startswith('#') and op68 in ('and.b', 'or.b', 'eor.b', 'add.b', 'sub.b', 'cmp.b'):
+                self.emit(f'\t{op68}\t{src},{reg}')
+            else:
+                self.emit(f'\t{op68}\t{src},{reg}')
+            if pres_c:
+                self._restore_c(need_nzv)
+            return
+
+        if mn in ('ADCA', 'ADCB', 'SBCA', 'SBCB'):
+            reg = 'd0' if mn.endswith('A') else 'd1'
+            op68 = 'addx.b' if mn.startswith('ADC') else 'subx.b'
+            if kind == 'imm':
+                self.emit(f'\tmove.b\t#${val:02X},d6')
+            elif kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_read8(val, 'd6')
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=False)
+                self.emit(f'\tmove.b\t{ea or "(a0)"},d6')
+            if mn in ('ADCA', 'ADCB') and need_h:
+                # H = ((old ^ op ^ res) & $10)
+                self.emit(f'\tmove.b\t{reg},d2')
+                self.emit('\teor.b\td6,d2')
+                self.emit('\tori\t#4,ccr')
+                self.emit(f'\t{op68}\td6,{reg}')
+                self.emit('\tmove.w\tsr,d7')
+                self.emit(f'\teor.b\t{reg},d2')
+                self.emit('\tandi.b\t#$10,d2')
+                self.emit('\tmove.b\td2,_oscar_h')
+                self.emit('\tmove.w\td7,ccr')
+            else:
+                self.emit('\tori\t#4,ccr')
+                self.emit(f'\t{op68}\td6,{reg}')
+            return
+
+        if mn in ('BITA', 'BITB'):
+            reg = 'd0' if mn == 'BITA' else 'd1'
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            if kind == 'imm':
+                self.emit(f'\tmove.b\t{reg},d2')
+                self.emit(f'\tand.b\t#${val:02X},d2')
+            elif kind == 'ext' and 0x3C00 <= val < 0x4000:
+                self._emit_hw_read8(val, 'd2')
+                self.emit(f'\tand.b\t{reg},d2')
+            else:
+                ea = self._ea_to_a0(kind, val, is_write=False)
+                self.emit(f'\tmove.b\t{ea or "(a0)"},d2')
+                self.emit(f'\tand.b\t{reg},d2')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+
+        # ---- 16-bit ALU ----
+        if mn in ('ADDD', 'SUBD'):
+            op68 = 'add.w' if mn == 'ADDD' else 'sub.w'
+            self._read16_to(kind, val, 'd6')
+            self.emit('\tmove.b\td0,d2')
+            self.emit('\trol.w\t#8,d2')
+            self.emit('\tmove.b\td1,d2')
+            self.emit(f'\t{op68}\td6,d2')
+            if need_nzv or need_c:
+                self.emit('\tmove.w\tsr,d7')
+                self.emit('\tmove.b\td2,d1')
+                self.emit('\tror.w\t#8,d2')
+                self.emit('\tmove.b\td2,d0')
+                self.emit('\tmove.w\td7,ccr')
+            else:
+                # ror.w + move.b preserve X!
+                self.emit('\tmove.b\td2,d1')
+                self.emit('\tror.w\t#8,d2')
+                self.emit('\tmove.b\td2,d0')
+            return
+
+        if mn == 'CMPD':
+            self._read16_to(kind, val, 'd6')
+            self.emit('\tmove.b\td0,d2')
+            self.emit('\trol.w\t#8,d2')
+            self.emit('\tmove.b\td1,d2')
+            self.emit('\tcmp.w\td6,d2')
+            return
+
+        if mn in ('CMPX', 'CMPY', 'CMPU'):
+            reg = REG16_MAP[mn[3]]
+            self._read16_to(kind, val, 'd6')
+            self.emit(f'\tcmp.w\td6,{reg}')
+            return
+
+        if mn == 'CMPS':
+            self._read16_to(kind, val, 'd6')
+            self.emit('\tmove.l\ta3,d2')
+            self.emit('\tsub.l\ta4,d2')
+            self.emit('\tcmp.w\td6,d2')
+            return
+
+        # ---- Unary / RMW 8-bit ops ----
+        UNARY_REG = {
+            'NEGA': ('neg', 'd0'), 'NEGB': ('neg', 'd1'),
+            'COMA': ('com', 'd0'), 'COMB': ('com', 'd1'),
+            'LSRA': ('lsr', 'd0'), 'LSRB': ('lsr', 'd1'),
+            'RORA': ('ror', 'd0'), 'RORB': ('ror', 'd1'),
+            'ASRA': ('asr', 'd0'), 'ASRB': ('asr', 'd1'),
+            'LSLA': ('lsl', 'd0'), 'LSLB': ('lsl', 'd1'),
+            'ROLA': ('rol', 'd0'), 'ROLB': ('rol', 'd1'),
+            'DECA': ('dec', 'd0'), 'DECB': ('dec', 'd1'),
+            'INCA': ('inc', 'd0'), 'INCB': ('inc', 'd1'),
+            'TSTA': ('tst', 'd0'), 'TSTB': ('tst', 'd1'),
+            'CLRA': ('clr', 'd0'), 'CLRB': ('clr', 'd1'),
+        }
+        if mn in UNARY_REG or mn in ('NEG','COM','LSR','ROR','ASR','LSL','ROL','DEC','INC','TST','CLR'):
+            if mn in UNARY_REG:
+                uop, target = UNARY_REG[mn]
+                is_mem = False
+            else:
+                uop = mn.lower()
+                is_mem = True
+                ea = self._ea_to_a0(kind, val, is_write=(uop != 'tst'))
+                target = ea or '(a0)'
+
+            if uop == 'clr':
+                self.emit(f'\tclr.b\t{target}')
+                if need_x:
+                    self.emit('\tandi\t#$EF,ccr')
+                return
+            if uop == 'tst':
+                save_c = need_c
+                if save_c: self.emit('\tmove.w\tsr,d7')
+                self.emit(f'\ttst.b\t{target}')
+                if save_c:
+                    self._restore_c(need_nzv)
+                return
+            if uop == 'neg':
+                self.emit(f'\tneg.b\t{target}')
+                return
+            if uop == 'com':
+                self.emit(f'\tnot.b\t{target}')
+                if need_cx:
+                    self.emit('\tori\t#$11,ccr')
+                return
+            if uop in ('inc', 'dec'):
+                op68 = 'addq.b' if uop == 'inc' else 'subq.b'
+                if need_cx:
+                    # Preserve C and X while setting N, Z, V!
+                    self.emit('\tmove.w\tsr,d7')
+                    self.emit('\tandi.w\t#$11,d7')
+                    self.emit(f'\t{op68}\t#1,{target}')
+                    self.emit('\tmove.w\tsr,d6')
+                    self.emit('\tandi.w\t#$0E,d6')
+                    self.emit('\tor.w\td7,d6')
+                    self.emit('\tmove.w\td6,ccr')
+                else:
+                    self.emit(f'\t{op68}\t#1,{target}')
+                return
+            # Shifts / rotates: 68000 only shifts memory by word, NOT byte!
+            # So for memory targets, load into d2.b, shift, store back (preserving flags if needed).
+            SHIFT_MAP = {'lsr': 'lsr.b', 'asr': 'asr.b', 'lsl': 'asl.b', 'rol': 'roxl.b', 'ror': 'roxr.b'}
+            op68 = SHIFT_MAP[uop]
+            if not is_mem:
+                self.emit(f'\t{op68}\t#1,{target}')
+            else:
+                self.emit(f'\tmove.b\t{target},d2')
+                self.emit(f'\t{op68}\t#1,d2')
+                if need_nzv or need_c:
+                    self.emit('\tmove.w\tsr,d7')
+                    self.emit(f'\tmove.b\td2,{target}')
+                    self.emit('\tmove.w\td7,ccr')
+                else:
+                    self.emit(f'\tmove.b\td2,{target}')
+            return
+
+        # ---- Special Inherent ----
+        if mn == 'DAA':
+            self.emit('\tjsr\t_oscar_daa')
+            return
+        if mn == 'SEX':
+            save_c = need_c
+            if save_c: self.emit('\tmove.w\tsr,d7')
+            self.emit('\text.w\td1')
+            self.emit('\tmove.w\td1,d2')
+            self.emit('\tror.w\t#8,d2')
+            self.emit('\tmove.b\td2,d0')
+            if need_nzv: self.emit('\ttst.w\td1')
+            if save_c:
+                self._restore_c(need_nzv)
+            return
+        if mn == 'ABX':
+            save_f = need_nzv or need_c
+            if save_f: self.emit('\tmove.w\tsr,d7')
+            self.emit('\tmoveq\t#0,d2')
+            self.emit('\tmove.b\td1,d2')
+            self.emit('\tmovea.w\td3,a0')
+            self.emit('\tadda.w\td2,a0')
+            self.emit('\tmove.w\ta0,d3')
+            if save_f: self.emit('\tmove.w\td7,ccr')
+            return
+        if mn == 'MUL':
+            self.emit('\tand.w\t#$00FF,d0')
+            self.emit('\tand.w\t#$00FF,d1')
+            self.emit('\tmulu.w\td1,d0')
+            self.emit('\tmove.b\td0,d1')
+            if need_nzv or need_cx:
+                self.emit('\tmove.w\td0,d2')
+                self.emit('\tror.w\t#8,d0')
+                self.emit('\ttst.w\td2')
+                if need_cx:
+                    # 6809 MUL: C = bit 7 of B (d1)
+                    l1 = self.nxt_id()
+                    self.emit('\tbtst\t#7,d1')
+                    self.emit(f'\tbeq.s\t{l1}')
+                    self.emit('\tori\t#$11,ccr')
+                    self.emit(f'{l1}:')
+            else:
+                self.emit('\tror.w\t#8,d0')
+            return
+
+        # ---- TFR / EXG ----
+        if mn in ('TFR', 'EXG'):
+            r1, r2 = arg.split(',')
+            save_f = need_nzv or need_c
+            if save_f: self.emit('\tmove.w\tsr,d7')
+            if mn == 'TFR':
+                if r2 == 'DP':
+                    pass  # DP always 0
+                elif r1 == 'DP':
+                    if r2 == 'A': self.emit('\tclr.b\td0')
+                    elif r2 == 'B': self.emit('\tclr.b\td1')
+                elif r1 == 'A' and r2 == 'B':
+                    self.emit('\tmove.b\td0,d1')
+                elif r1 == 'B' and r2 == 'A':
+                    self.emit('\tmove.b\td1,d0')
+                elif r1 == 'D' and r2 in REG16_MAP:
+                    rr = REG16_MAP[r2]
+                    self.emit(f'\tmove.b\td0,{rr}')
+                    self.emit(f'\trol.w\t#8,{rr}')
+                    self.emit(f'\tmove.b\td1,{rr}')
+                elif r1 in REG16_MAP and r2 == 'D':
+                    rr = REG16_MAP[r1]
+                    self.emit(f'\tmove.b\t{rr},d1')
+                    self.emit(f'\tmove.w\t{rr},d2')
+                    self.emit('\tror.w\t#8,d2')
+                    self.emit('\tmove.b\td2,d0')
+                elif r1 in REG16_MAP and r2 in REG16_MAP:
+                    self.emit(f'\tmove.w\t{REG16_MAP[r1]},{REG16_MAP[r2]}')
+                else:
+                    raise RuntimeError(f'Unhandled TFR {arg} at {a:04X}')
+            else:  # EXG
+                if (r1, r2) in (('A', 'B'), ('B', 'A')):
+                    self.emit('\tmove.b\td0,d2')
+                    self.emit('\tmove.b\td1,d0')
+                    self.emit('\tmove.b\td2,d1')
+                elif (r1, r2) in (('A', 'DP'), ('DP', 'A')):
+                    self.emit('\tclr.b\td0')
+                elif r1 in REG16_MAP and r2 in REG16_MAP:
+                    self.emit(f'\tmove.w\t{REG16_MAP[r1]},d2')
+                    self.emit(f'\tmove.w\t{REG16_MAP[r2]},{REG16_MAP[r1]}')
+                    self.emit(f'\tmove.w\td2,{REG16_MAP[r2]}')
+                else:
+                    raise RuntimeError(f'Unhandled EXG {arg} at {a:04X}')
+            if save_f: self.emit('\tmove.w\td7,ccr')
+            return
+
+        # ---- PSHS / PULS ----
+        if mn == 'PSHS':
+            regs = arg.split(',') if arg else []
+            save_f = need_nzv or need_c
+            if save_f: self.emit('\tmove.w\tsr,d7')
+            # Push order (high to low): PC, U, Y, X, DP, B, A, CC
+            for r in ('PC', 'U', 'Y', 'X', 'DP', 'B', 'A', 'CC'):
+                if r not in regs: continue
+                if r in REG16_MAP:
+                    rr = REG16_MAP[r]
+                    self.emit(f'\tmove.b\t{rr},-(a3)')
+                    self.emit(f'\tmove.w\t{rr},d2')
+                    self.emit('\tror.w\t#8,d2')
+                    self.emit('\tmove.b\td2,-(a3)')
+                elif r == 'B':
+                    self.emit('\tmove.b\td1,-(a3)')
+                elif r == 'A':
+                    self.emit('\tmove.b\td0,-(a3)')
+                else:
+                    raise RuntimeError(f'Unhandled PSHS {r} at {a:04X}')
+            if save_f: self.emit('\tmove.w\td7,ccr')
+            return
+
+        if mn == 'PULS':
+            regs = arg.split(',') if arg else []
+            has_pc = 'PC' in regs
+            save_f = need_nzv or need_c
+            if save_f: self.emit('\tmove.w\tsr,d7')
+            # Pull order (low to high): CC, A, B, DP, X, Y, U, PC
+            for r in ('CC', 'A', 'B', 'DP', 'X', 'Y', 'U'):
+                if r not in regs: continue
+                if r == 'A':
+                    self.emit('\tmove.b\t(a3)+,d0')
+                elif r == 'B':
+                    self.emit('\tmove.b\t(a3)+,d1')
+                elif r in REG16_MAP:
+                    rr = REG16_MAP[r]
+                    self.emit(f'\tmove.b\t(a3)+,{rr}')
+                    self.emit(f'\trol.w\t#8,{rr}')
+                    self.emit(f'\tmove.b\t(a3)+,{rr}')
+                else:
+                    raise RuntimeError(f'Unhandled PULS {r} at {a:04X}')
+            if save_f: self.emit('\tmove.w\td7,ccr')
+            if has_pc:
+                self.emit('\trts')
+            return
+
+        raise RuntimeError(f'Unhandled instruction {self.which} {a:04X}: {text}')
+
+    def generate(self):
+        self.emit(f'; Auto-generated from Oscar {self.which} ROM by tools/trans6809.py')
+        self.emit('\tsection\tcode,code')
+        # Export key entry points
+        exports = []
+        if self.which == 'main':
+            exports = [
+                ('oscar_m_clear_all', 0x8205),
+                ('oscar_m_game_init', 0x826C),
+                ('oscar_m_stage_vars_init', 0x82E4),
+                ('oscar_m_timer_tick', 0x88DE),
+                ('oscar_m_frame', 0x897F),
+                ('oscar_m_irq_handler', 0xF804),
+                ('oscar_m_nmi_coin', 0xF859),
+                ('oscar_m_stage_load', 0x831F),
+                ('oscar_m_player_dead_step', 0x80DC),
+                ('oscar_m_stage_cleared_step', 0x81D1),
+            ]
+        else:
+            exports = [
+                ('oscar_s_boot_copy', 0x4017),
+                ('oscar_s_phase1', 0x4061),
+                ('oscar_s_phase2', 0x4074),
+                ('oscar_s_irq_command', 0x407F),
+            ]
+        for name, addr in exports:
+            self.emit(f'\txdef\t_{name}')
+        # External runtime helpers
+        for ext in ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
+                    '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
+                    '_oscar_last_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
+                    '_oscar_set_bank', '_oscar_sub_phase1', '_oscar_sub_phase2',
+                    '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
+                    f'_oscar_rd_a0_{self.pfx}'):
+            self.emit(f'\txref\t{ext}')
+
+        # Emit export aliases
+        exp_by_addr = collections.defaultdict(list)
+        for name, addr in exports:
+            exp_by_addr[addr].append(name)
+
+        # Emit all transcoded instructions in address order (skipping unreachable power-on self-test)
+        addrs = sorted(self.code)
+        for a in addrs:
+            if self._is_dead_selftest(a):
+                continue
+            if a in exp_by_addr:
+                for name in exp_by_addr[a]:
+                    self.emit(f'_{name}:')
+            self.emit(f'{self.lbl(a)}:')
+            if self.which == 'sub' and a == 0x404C:
+                self.emit('\trts')
+                continue
+            if self.which == 'sub' and a == 0x4081:
+                # LBCC cmd_self_test skipped (self-test never invoked during gameplay)
+                continue
+            self.transcode_insn(a)
+            if self.which == 'sub' and a == 0x4072:
+                self.emit('\trts\t; end of sub phase1')
+
+        # Emit 68000 jump tables
+        self.emit('\n\tcnop\t0,4')
+        for tab_addr, ents in sorted(self.jtabs.items()):
+            self.emit(f'{self.pfx}_jtab_{tab_addr:04X}:')
+            for e in ents:
+                if e is not None and e in self.code:
+                    self.emit(f'\tdc.l\t{self.lbl(e)}')
+                else:
+                    self.emit('\tdc.l\t0')
+
+        # Emit 64-byte paged ROM data image + page offset table (strips dead 6809 opcodes!)
+        self.emit('\n\tsection\tdata,data')
+        self.emit('\tcnop\t0,4')
+        if self.which == 'main':
+            self.emit('\txdef\t_oscar_main_rom')
+            self.emit('\txdef\t_oscar_main_ptab')
+            self.emit('_oscar_main_rom:')
+            self._emit_packed_bytes(self.packed_rom)
+            self.emit('\tcnop\t0,2')
+            self.emit('_oscar_main_ptab:')
+            self._emit_words(self.page_ofs)
+        else:
+            self.emit('\txdef\t_oscar_sub_rom')
+            self.emit('\txdef\t_oscar_sub_ptab')
+            self.emit('_oscar_sub_rom:')
+            self._emit_packed_bytes(self.packed_rom)
+            self.emit('\tcnop\t0,2')
+            self.emit('_oscar_sub_ptab:')
+            self._emit_words(self.page_ofs)
+        return '\n'.join(self.out) + '\n'
+
+    def _emit_packed_bytes(self, buf):
+        for i in range(0, len(buf), 16):
+            chunk = ','.join(f'${b:02X}' for b in buf[i:i + 16])
+            self.emit(f'\tdc.b\t{chunk}')
+
+    def _emit_words(self, words):
+        for i in range(0, len(words), 16):
+            chunk = ','.join(f'${w:04X}' for w in words[i:i + 16])
+            self.emit(f'\tdc.w\t{chunk}')
+
+
+def emit_banks(romdir, outpath):
+    raw = open(os.path.join(romdir, 'ed09'), 'rb').read()
+    lines = [
+        '; Auto-generated from Oscar ed09 bank ROM (64KB = 4 x 16KB banks)',
+        '\tsection\tdata,data',
+        '\tcnop\t0,4',
+        '\txdef\t_oscar_bank_rom',
+        '_oscar_bank_rom:',
+    ]
+    for a in range(0, len(raw), 16):
+        chunk = ','.join(f'${b:02X}' for b in raw[a:a + 16])
+        lines.append(f'\tdc.b\t{chunk}')
+    open(outpath, 'w').write('\n'.join(lines) + '\n')
+
+
+def main():
+    romdir, symf, covf, outdir = sys.argv[1:5]
+    os.makedirs(outdir, exist_ok=True)
+    spaces = AN.load_syms(symf)
+    cov = pickle.load(open(covf, 'rb'))
+    for which in ('main', 'sub'):
+        st = AN.analyse(romdir, which, spaces, cov)
+        tc = Transcoder(which, st, st['mem'])
+        asm = tc.generate()
+        p = os.path.join(outdir, f'game_{which}.s')
+        open(p, 'w').write(asm)
+        print(f'wrote {p}: {len(tc.code)} 6809 insns, {len(tc.jtabs)} jump tables, '
+              f'{len(tc.packed_rom)}B paged ROM + {len(tc.page_ofs)*2}B ptab, {len(tc.out)} asm lines')
+    bp = os.path.join(outdir, 'game_banks.s')
+    emit_banks(romdir, bp)
+    print(f'wrote {bp}: 65536 bytes')
+
+
+if __name__ == '__main__':
+    main()

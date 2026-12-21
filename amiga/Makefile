@@ -72,6 +72,8 @@ build/assets.o: src/assets.s build/hud.font
 FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
 export FSUAE_ARGS
 run: all
+	mkdir -p build/s
+	echo sys:oscar > build/s/startup-sequence
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(FSUAE_ARGS)
 
 # A bootable floppy image for a real machine (1MB of chip RAM), the way
@@ -82,6 +84,8 @@ run: all
 ADF = build/oscar.adf
 adf: all
 	rm -f $(ADF)
+	mkdir -p build/s
+	echo sys:oscar > build/s/startup-sequence
 	xdftool $(ADF) create + format "Oscar" ofs + boot install
 	xdftool $(ADF) write $(EXE) oscar
 	xdftool $(ADF) makedir s
@@ -92,7 +96,54 @@ adf: all
 run-adf: adf
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(ADF) --floppy_drive_speed=100 --automatic_input_grab=0 $(FSUAE_ARGS)
 
-clean:
-	rm -f build/*.o $(EXE) $(ADF)
+# ---- Live playable Stage 1 build (transcoded 6809->68000 logic + live sprites + controls) ----
+PLAY_EXE = build/oscar-play
+PLAY_OBJ = build/play_main.o build/live_stage.o build/sprites.o build/scene.o build/blit.o build/copper.o build/hud.o \
+           build/bobs.o build/hudcell.o build/assets.o \
+           build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o
 
-.PHONY: all run clean assets adf run-adf
+build/trans/game_main.s build/trans/game_sub.s: ../tools/trans6809.py ../disasm/oscar.sym
+	cd .. && $(PY) tools/trans6809.py roms disasm/oscar.sym out/cov.pkl amiga/build/trans
+
+build/trans/game_main.o: build/trans/game_main.s
+	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
+
+build/trans/game_sub.o: build/trans/game_sub.s
+	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
+
+build/trans/game_rt.o: src/game_rt.s
+	vasmm68k_mot -quiet -nosym -Fhunk -o $@ $<
+
+build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
+	vc $(CONFIG) -c99 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+
+build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
+	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+
+build/sprites.o: src/sprites.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
+	vc $(CONFIG) -c99 -O3 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+
+$(PLAY_EXE): $(PLAY_OBJ)
+	vc $(CONFIG) -lamiga -lauto -o $@ $^
+
+live-assets:
+	mkdir -p build/live_stage1
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/live_stage1 $(COLOURS)
+	cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/live_stage1
+	$(PY) tools/pack_stage.py build/live_stage1 build/live1.pak
+
+build/live1.pak:
+	@echo "$@ is missing: run 'make live-assets' first"; false
+
+play: $(PLAY_EXE) build/live1.pak
+
+PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
+run-play: play
+	mkdir -p build/s
+	echo sys:oscar-play > build/s/startup-sequence
+	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
+
+clean:
+	rm -f build/*.o $(EXE) $(PLAY_EXE) $(ADF)
+
+.PHONY: all run clean assets adf run-adf play run-play live-assets

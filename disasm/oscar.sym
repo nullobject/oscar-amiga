@@ -121,6 +121,7 @@ main 84F8 map_draw_full         ; fills the 4 x 256-cell tilemap from the area's
 main 854C map_quarter_ptrs words x4
 main 8554 map_area_ptrs words
 main 85CC hud_weapons
+main 86C8 hud_weapon_icon_tab ptrs x4
 main 8762 hud_energy
 main 874C hud_stock
 main 88DE timer_tick
@@ -141,6 +142,7 @@ main 8A6F player_update         ; keeps last frame's scroll, moves the player, t
 main 8AA4 player_ground         ; dispatch on the joystick bits
 main 8ABD player_ground_tab ptrs x16
 main 8C66 player_jump_start
+main 8CDA player_air_tab ptrs x16
 main 8EBF player_air
 main 8EC9 player_fall
 main 914C scroll_follow         ; moves scroll_x / scroll_y to keep the player inside the margins, then player_sy / player_sx
@@ -148,17 +150,25 @@ main 926F map_cell_at           ; tilemap cell under a world position: A = FF wh
 main 92AA map_quarter_base words x4
 main 92B2 weapon_menu_update
 main 92BE weapon_menu_tab ptrs x5
+main 9388 weapon_menu_opt_tab ptrs x4
 main 9679 weapon_pick
 main 9691 shots_fire
 main 969A shot_spawn            ; fire button: start a record in shots
+main 96F3 shot_spawn_tab ptrs x3
 main 96F9 shot_spawn_alt
 main 9901 shots_update
 main 993D shot_type_tab ptrs x8
+main 9AA3 shot_wave_r_tab ptrs x5
+main 9AAD shot_wave_l_tab ptrs x5
 main A154 helpers_update
+main A1C8 helper_type_tab ptrs x3
 main A2F2 helpers_fire
+main A3A2 helper_fire_tab ptrs x3
 main A435 map_edges             ; draws the tile column or row the scroll has just uncovered
 main A65D map_edge_tab ptrs x4
 main A68D hit_enemies           ; shots and player against the enemies table
+main A8BF pickup_collect_tab ptrs x9
+main A918 weapon_bar_draw_tab ptrs x6
 main AB73 hit_enemy_shots       ; enemy shots against helpers and the player
 main AC70 sprites_build         ; writes the whole sprite list at sprite_ram, X = next free entry
 ;; entry: word 0 = 8000 | size/flip bits | screen Y, word 1 = sprite code, word 2 = colour << 12 | screen X
@@ -230,11 +240,14 @@ sub 5D3C spawn_from_list        ; starts the enemies whose position the scroll h
 sub D437 spawn_lists words x8      ; per stage: pointers to one placement list per 256-pixel strip (tools/spawnlist.py)
 sub 5E43 spawn_timed
 sub 5FA5 spawn_stage_special
+sub 5FB2 spawn_stage_special_tab ptrs x8
 sub 6263 enemies_update         ; walks the enemies table and calls each type's routine
 sub 62F6 enemy_type_tab ptrs x44
 sub 634E pickup_tab ptrs x9      ; a killed enemy that carries an item becomes a pickup (flags 84); byte 2 selects the item
 sub C891 enemy_shots_update
 sub C8E6 enemy_shot_type_tab ptrs x13
+sub CABB enemy_shot_05_l_tab ptrs x5
+sub CCE5 enemy_shot_05_r_tab ptrs x5
 sub CFF8 lifts_update
 sub C825 terrain_at              ; looks up probe_y / probe_x in terrain_map
 sub D132 shots_hit_enemies
@@ -246,38 +259,65 @@ sub F937 rom_checksum
 ; places the type (tools/spawnlist.py); sprite counts were measured with tools/enemysheet.py.
 ; Types that are never placed are started by other code: bosses' parts, timed and special spawns.
 sub 6360 enemy_00_update          ; placed 33 times, stages 1, 2, 3, 4, 5, 6, 7
+sub 63D0 enemy_00_state_tab ptrs x2
 main B70D enemy_00_draw
 sub 64B5 enemy_01_update          ; placed 13 times, stages 1, 5, 6, 7, 8
+sub 651B enemy_01_state_tab ptrs x3
 main B798 enemy_01_draw
 sub 6727 enemy_02_update          ; placed 8 times, stages 2, 4, 5
+sub 6855 enemy_02_state_tab ptrs x5
+sub 685F enemy_02_alt_tab ptrs x3
 main B823 enemy_02_draw
 sub 6BF7 enemy_03_update          ; placed 2 times, stages 4
+sub 6C5C enemy_03_state_tab ptrs x5
 main B8FC enemy_03_draw
 sub 6F7C enemy_04_update          ; placed 5 times, stages 1, 3
+sub 6FB8 enemy_04_state_tab ptrs x7
+sub 6FC6 enemy_04_alt_tab ptrs x1
 main BA5F enemy_04_draw
 sub 72D6 enemy_05_update          ; placed 19 times, stages 1, 4, 5, 6, 7, 8
+sub 7364 enemy_05_state_tab ptrs x7
+sub 7372 enemy_05_alt_tab ptrs x5
 main BB69 enemy_05_draw
 sub 77D4 enemy_06_update          ; placed 5 times, stages 5, 7, 8; 4 sprite entries
+sub 783F enemy_06_state_tab ptrs x5
+sub 7849 enemy_06_alt_tab ptrs x2
 main BC0B enemy_06_draw
 sub 7AEA enemy_07_update          ; placed 2 times, stages 4, 7
+sub 7B44 enemy_07_state_tab ptrs x5
+sub 7B4E enemy_07_alt_tab ptrs x2
 main BD30 enemy_07_draw
 sub 7D71 enemy_08_update          ; placed 10 times, stages 2, 5, 6, 7, 8; 4 sprite entries
+sub 7DE4 enemy_08_state_tab ptrs x3
+sub 7DEA enemy_08_alt_tab ptrs x1
 main BDBF enemy_08_draw
 sub 7FF6 enemy_09_update          ; placed 10 times, stages 1, 2, 3, 5, 6, 7, 8; 4 sprite entries
+sub 806E enemy_09_state_tab ptrs x1
+sub 8070 enemy_09_alt_tab ptrs x1
 main BFC2 enemy_09_draw
 sub 81FD enemy_0A_update          ; never placed
+sub 8238 enemy_0A_state_tab ptrs x3
 main C0D9 enemy_0A_draw
 sub 82C9 enemy_0B_update          ; placed 4 times, stages 2, 4, 5; 4 sprite entries
+sub 8334 enemy_0B_state_tab ptrs x3
+sub 833A enemy_0B_alt_tab ptrs x1
 main C0FD enemy_0B_draw
 sub 84C3 enemy_0C_update          ; placed 13 times, stages 3, 6, 7, 8; 4 sprite entries
+sub 8571 enemy_0C_state_tab ptrs x5
+sub 857B enemy_0C_alt_tab ptrs x1
 main C220 enemy_0C_draw
 sub 8883 enemy_0D_update          ; placed 3 times, stages 4, 5, 7
+sub 8903 enemy_0D_state_tab ptrs x3
+sub 8909 enemy_0D_alt_tab ptrs x1
 main C33B enemy_0D_draw
 sub 8ADB enemy_0E_update          ; never placed; 9 sprite entries
+sub 8B24 enemy_0E_state_tab ptrs x2
 main C3D3 enemy_0E_draw
 sub 8D52 enemy_0F_update          ; never placed; 21 sprite entries
+sub 8D73 enemy_0F_state_tab ptrs x5
 main C69D enemy_0F_draw
 sub 92B0 enemy_10_update          ; never placed
+sub 9307 enemy_10_state_tab ptrs x2
 main C994 enemy_10_draw
 sub 94D3 enemy_11_update          ; placed 2 times, stages 4
 main CA97 enemy_11_draw
@@ -286,8 +326,10 @@ main CAF0 enemy_12_draw
 sub 95E5 enemy_13_update          ; never placed
 ;   type 13 shares the draw routine at C0D9
 sub 9624 enemy_14_update          ; never placed
+sub 9668 enemy_14_state_tab ptrs x2
 main CB78 enemy_14_draw
 sub 9751 enemy_15_update          ; placed 1 times, stages 2; 6 sprite entries
+sub 97A8 enemy_15_state_tab ptrs x4
 main CC03 enemy_15_draw
 sub 994A enemy_16_update          ; never placed; does nothing
 main CC55 enemy_16_draw
@@ -308,30 +350,47 @@ main CE40 enemy_1D_draw
 sub A0BA enemy_1E_update          ; placed 2 times, stages 8
 main CE60 enemy_1E_draw
 sub A177 enemy_1F_update          ; never placed
+sub A1B8 enemy_1F_l_tab ptrs x5
+sub A367 enemy_1F_r_tab ptrs x5
 main CEC0 enemy_1F_draw
 sub A484 enemy_20_update          ; placed 2 times, stages 7
+sub A4B3 enemy_20_state_tab ptrs x6
+sub A7FA enemy_20_sub_tab ptrs x3
 main CF6E enemy_20_draw
 sub A84A enemy_21_update          ; placed 1 times, stages 8; 13 sprite entries
+sub A88F enemy_21_state_a_tab ptrs x4
+sub AAE8 enemy_21_state_b_tab ptrs x4
+sub AB0F enemy_21_state_c_tab ptrs x4
+sub ABF1 enemy_21_state_d_tab ptrs x4
 main D0E7 enemy_21_draw
 sub AD0B enemy_22_update          ; never placed; does nothing
 main D3A1 enemy_22_draw
 sub AD0C enemy_23_update          ; never placed; 6 sprite entries
+sub AD2F enemy_23_state_tab ptrs x4
 main D3A2 enemy_23_draw
 sub B1CF enemy_24_update          ; placed 1 times, stages 8; 23 sprite entries
+sub B213 enemy_24_state_tab ptrs x4
 main D5F0 enemy_24_draw
 sub B6D9 enemy_25_update          ; placed 1 times, stages 8; 12 sprite entries
+sub B70B enemy_25_state_tab ptrs x3
+sub BAA9 enemy_25_st8_tab ptrs x4
 main DAA0 enemy_25_draw
 sub BDE8 enemy_26_update          ; placed 1 times, stages 1; 6 sprite entries
 main DF8D enemy_26_draw
 sub BF49 enemy_27_update          ; placed 5 times, stages 5
 main E04F enemy_27_draw
 sub C03D enemy_28_update          ; placed 2 times, stages 3, 4
+sub C073 enemy_28_state_tab ptrs x3
 main E0C0 enemy_28_draw
 sub C20A enemy_29_update          ; never placed
+sub C23E enemy_29_state_tab ptrs x3
+sub C360 enemy_29_sub_tab ptrs x2
 main E0E5 enemy_29_draw
 sub C524 enemy_2A_update          ; placed 9 times, stages 3
+sub C567 enemy_2A_state_tab ptrs x2
 main E131 enemy_2A_draw
 sub C5D8 enemy_2B_update          ; placed 3 times, stages 3
+sub C61B enemy_2B_state_tab ptrs x2
 main E16E enemy_2B_draw
 main E197 enemy_dying_draw_small
 main E238 enemy_dying_draw_b

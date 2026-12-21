@@ -7,6 +7,14 @@ The arcade ROMs are **not** in this repository, nor is anything generated from
 them (disassemblies, converted graphics, recordings). Put the MAME `oscar` ROM
 set, unzipped, in `roms/`.
 
+## Target
+
+An Amiga with the OCS/ECS chipset and **1MB of chip RAM**: A500 Plus, A600, or a
+late A500 whose trapdoor expansion is switched to chip RAM. The display is 32
+colours, double-buffered and drawn at 25 fps with the game logic meant to run
+twice per picture. A 512K chip + 512K slow machine can run the prototype
+(`make DEFS=-DSAVE_RESTORE`) but has almost no chip RAM left over.
+
 ## Layout
 
 - `tools/` — analysis tools for the arcade game (Python 3, numpy, Pillow)

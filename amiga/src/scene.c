@@ -15,9 +15,10 @@
  * RAM beside the tiles and bobs.
  *
  * Bobs are one cookie-cut blit each, clipped to the window, and are erased by
- * putting back the background saved just before each was drawn. With
- * -DCLEAN_BUFFER they are erased by copying from a third, bob-free buffer, which
- * saves that extra blit per bob but needs more than 512K of chip RAM. */
+ * copying from a third, bob-free buffer. That needs 1MB of chip RAM, which is
+ * the port's target. With -DSAVE_RESTORE there is no third buffer and each bob
+ * instead saves the background under it first: an extra blit per bob, but it
+ * fits a 512K chip machine. */
 #include <clib/exec_protos.h>
 #include <exec/memory.h>
 #include <hardware/blit.h>
@@ -29,6 +30,10 @@
 #include "copper.h"
 #include "replay.h"
 #include "scene.h"
+
+#if !defined(SAVE_RESTORE)
+#define CLEAN_BUFFER
+#endif
 
 extern struct Custom custom;
 extern uint8_t stage_bank[];       // chip RAM: NUM_TILES tiles, planes interleaved

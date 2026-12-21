@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boot build/ in fs-uae (stock A500) and save the emulator's own framebuffer dump.
+# Boot build/ in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise) and save the emulator's own framebuffer dump.
 # Adapted from eloquent-inmates' tools/screenshot.sh (Hyprland key injection).
 # Only stops the fs-uae it started.
 # usage: [SHOTS=n] tools/screenshot.sh <out-without-ext> [wait_seconds]
@@ -10,7 +10,7 @@ shotdir="$(mktemp -d)"
 kick="${FSUAE_KICKSTART:-$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom}"
 SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --hard_drive_0=build --automatic_input_grab=0 \
   --fullscreen=0 --screenshots_output_dir="$shotdir" --keyboard_key_f11=action_screenshot \
-  --kickstart_file="$kick" ${FSUAE_ARGS:-} >"$shotdir/fsuae.log" 2>&1 &
+  --kickstart_file="$kick" ${FSUAE_ARGS---chip_memory=1024 --slow_memory=0} >"$shotdir/fsuae.log" 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 sleep "$wait_s"

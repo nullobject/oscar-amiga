@@ -4,8 +4,8 @@
 # DEFS=-DBENCH: play the recording once, write build/result.txt and exit.
 # DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/).
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
-# DEFS=-DCLEAN_BUFFER: erase bobs from a third buffer; needs 1MB of chip RAM
-#   (run fs-uae with FSUAE_ARGS="--chip_memory=1024 --slow_memory=0").
+# DEFS=-DSAVE_RESTORE: no third buffer, so it fits 512K of chip RAM
+#   (try it with FSUAE_ARGS="--chip_memory=512 --slow_memory=512").
 CONFIG = +kick13
 EXE = build/oscar
 SRC = src/main.c src/scene.c src/blit.c
@@ -41,7 +41,10 @@ build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/defs.s
 build/assets.o: src/assets.s $(ASSETS)
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
-# Stock A500: OCS, 512K chip + 512K slow, Kickstart 1.3.
+# The target machine: an A500 with 1MB of chip RAM (A500 Plus, A600, or a late
+# A500 with its trapdoor RAM switched to chip), Kickstart 1.3.
+FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
+export FSUAE_ARGS
 run: all
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(FSUAE_ARGS)
 

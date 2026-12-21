@@ -27,7 +27,8 @@ twice per picture.
   - `src/` — 256x240, 4- or 5-bitplane scrolling playfield with blitter sprites
     and the tiles that cover them, double-buffered and drawn at 25 fps (each
     picture stands for two game frames). The per-sprite work is 68000 assembly
-    (`bobs.s`). `blit.c/.h` come from the eloquent-inmates engine.
+    (`bobs.s`). `blit.c/.h` come from the eloquent-inmates engine. It runs with
+    the system's interrupts off.
   - `tools/convert_stage.py`, `tools/convert_sprites.py` — build the Amiga
     assets from the ROMs and from a recording of real gameplay
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — check the
@@ -51,6 +52,22 @@ cd amiga && make run
 Once the saved states exist, `make assets COLOURS=16` (or `32`) in `amiga/`
 re-runs the two converters; the plane count follows the converted stage.
 `tools/bench.sh` times the gameplay replay in fs-uae.
+
+## Timing
+
+A picture has two video frames, 626 raster lines, for its drawing and two ticks
+of game logic. `tools/bench.sh` plays the 550-picture recording once and prints
+`build/result.txt`: the drawing lines in total (`work_sum`), the worst picture
+(`work_max`, `at_frame`), how many pictures needed more than 626 lines for the
+drawing alone (`over_626`), and how many stayed up two, three or more video
+frames (`took2`, `took3`, ...). `build/work.txt` lists every picture: its lines,
+split into tile columns, erase, bobs and front tiles, and its bob and front cell
+counts. `BENCH_DEFS=-DLOGIC=125 tools/bench.sh` adds stand-in game logic, and
+`BENCH_DEFS=-DNOBLIT` leaves only the CPU's share of the drawing.
+
+On the A500 with 1MB of chip RAM and 32 colours the drawing averages 138 lines a
+picture and the worst, in the boss's ring of flashes (recorded frames 767-785),
+is 509. With `-DLOGIC=125` nine of those boss pictures stay up three frames.
 
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

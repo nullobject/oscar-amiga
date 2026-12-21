@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the BENCH variant, run it once in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise), print build/result.txt.
+# build/work.txt then has every picture's drawing time. BENCH_DEFS adds to the build's DEFS (e.g. -DLOGIC=125).
 # Only stops the fs-uae it started.   usage: tools/bench.sh [timeout_seconds]
 set -euo pipefail
 make DEFS="-DBENCH ${BENCH_DEFS:-}" >/dev/null
@@ -11,6 +12,6 @@ pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 for _ in $(seq "${1:-150}"); do
   sleep 1
-  [ -s build/result.txt ] && { sleep 1; cat build/result.txt; exit 0; }
+  [ -s build/result.txt ] && { sleep 2; cat build/result.txt; exit 0; }
 done
 echo "no result.txt" >&2; exit 1

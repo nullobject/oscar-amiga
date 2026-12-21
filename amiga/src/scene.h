@@ -43,5 +43,9 @@ void scene_end(void);
 /** Points the copper list at the back buffer (it shows from the next frame top)
  *  and makes the other buffer the back one. Wait for the blitter first. */
 void scene_flip(void);
+/** Clears the back buffer to colour 0, sets view to (0,0) with fine scroll 0,
+ *  resets tile tracking, and returns the byte pointer to cell (0,0) for
+ *  full-screen text overlays (zero extra Chip RAM). */
+uint8_t *scene_overlay_begin(void);
 
 #endif

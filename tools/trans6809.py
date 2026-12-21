@@ -832,8 +832,9 @@ class Transcoder:
             self.emit(f'\tmove.b\t{src_reg},d2')
             self.emit('\tjsr\t_oscar_set_bank')
         elif addr == 0x3D80:
-            # SOUND_LATCH
-            self.emit(f'\tmove.b\t{src_reg},_oscar_last_sound')
+            # SOUND_LATCH: record in _oscar_last_sound + 16-byte ring queue for Paula audio
+            self.emit(f'\tmove.b\t{src_reg},d2')
+            self.emit('\tjsr\t_oscar_push_sound')
         elif addr == 0x3E00:
             pass  # COIN_CLR
         elif addr == 0x3E80:
@@ -1633,7 +1634,7 @@ class Transcoder:
         # External runtime helpers
         for ext in ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
                     '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
-                    '_oscar_last_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
+                    '_oscar_last_sound', '_oscar_push_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
                     '_oscar_skip_sprdma',
                     '_oscar_set_bank', '_oscar_sub_phase1', '_oscar_sub_phase2',
                     '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',

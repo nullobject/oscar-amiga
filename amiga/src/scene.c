@@ -437,3 +437,19 @@ void scene_flip(void) {
   cop_playfield[REGION_BPLCON1] = (uint16_t)(view_fine | (view_fine << 4));
   back ^= 1;
 }
+
+uint8_t *scene_overlay_begin(void) {
+  blit_wait();
+  struct Buf *b = &bufs[back];
+  uint32_t *p = (uint32_t *)buf_addr(b, 0, -1);
+  uint32_t longs = ((uint32_t)SCREEN_HEIGHT * SCENE_LINE_BYTES) >> 2;
+  for (uint32_t i = 0; i < longs; i++) p[i] = 0;
+  view_col = -1;
+  view_line = 0;
+  view_fine = 0;
+  /* Force full tile repaint when gameplay resumes */
+  b->lo = NO_COLUMNS;
+  b->row0 = NO_ROWS;
+  b->rect_top = b->rects;
+  return buf_addr(b, 0, 0);
+}

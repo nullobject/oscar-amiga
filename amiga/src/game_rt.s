@@ -25,6 +25,7 @@
         xdef    _oscar_run_frame
         xdef    _oscar_init_1p
         xdef    _oscar_stage_vars_init_c
+        xdef    _oscar_stage_advance_c
         xdef    _oscar_apply_bank
 
         xref    _oscar_main_rom
@@ -34,6 +35,7 @@
         xref    _oscar_m_clear_all
         xref    _oscar_m_game_init
         xref    _oscar_m_stage_vars_init
+        xref    _oscar_m_stage_advance
         xref    _oscar_m_timer_tick
         xref    _oscar_m_frame
         xref    _oscar_m_irq_handler
@@ -318,6 +320,18 @@ _oscar_stage_vars_init_c:
         lea     $0EFF(a4),a3
         move.w  #$0E7F,d5
         jsr     _oscar_m_stage_vars_init
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+; Advance to the next stage (after ram[$7F]=stage, ram[$80]=area updated),
+; keeping score, lives, energy, weapons, and helpers (main sub_8785).
+_oscar_stage_advance_c:
+        movem.l d2-d7/a2-a6,-(sp)
+        lea     _oscar_ram,a4
+        bsr     _load_main_bases
+        lea     $0EFF(a4),a3
+        move.w  #$0E7F,d5
+        jsr     _oscar_m_stage_advance
         movem.l (sp)+,d2-d7/a2-a6
         rts
 

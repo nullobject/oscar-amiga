@@ -35,10 +35,17 @@ def dac(v):  # arcade 4-bit channel -> 0..255 through the RM-C3 resistor weights
     return W_RGB[0] * (v & 1) + W_RGB[1] * ((v >> 1) & 1) + W_RGB[2] * ((v >> 2) & 1) + W_RGB[3] * ((v >> 3) & 1)
 
 # 1. palette: quantise real gameplay frames (background + sprites + HUD share the 32 colours)
-m.restore(open(state, 'rb').read()); m.dsw1 = 0xBF
+res = pickle.load(open(palpkl, 'rb'))
+blob = res[stage]['state'] if state in ('pkl', '-') else open(state, 'rb').read()
+m.restore(blob); m.dsw1 = 0xBF
 frames = []
 for i in range(NFRAMES):
-    if INPUT == 'play': m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
+    if INPUT == 'play':
+        if stage >= 5:
+            bits = (0x04 if (i // 90) % 2 else 0x08) | 0x01 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 40 < 12 else 0)
+        else:
+            bits = 0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0)
+        m.in0 = 0xFF ^ bits
     m.run_frame()
     if i % 34 == 33: frames.append(m.frame_rgb()[0][HUD_TOP:HUD_BOTTOM])
 big = Image.fromarray(np.concatenate(frames, axis=0), 'RGB')
@@ -50,7 +57,6 @@ amiga += [0] * (32 - len(amiga))
 amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga[:NCOL]], np.float32)
 
 # 2. stage palette (arcade) -> nearest Amiga index (never 0)
-res = pickle.load(open(palpkl, 'rb'))
 raw = np.frombuffer(res[stage]['pal'], '>u2').astype(np.int32) & 0xFFF
 src_rgb = np.stack([dac(raw & 15), dac((raw >> 4) & 15), dac((raw >> 8) & 15)], axis=1).astype(np.float32)
 wts = np.array([0.30, 0.59, 0.11], np.float32)

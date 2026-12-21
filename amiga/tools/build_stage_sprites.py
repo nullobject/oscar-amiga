@@ -95,7 +95,7 @@ def main():
         open(os.path.join(shared, 'hud.font'), 'wb').write(font)
         open(os.path.join(shared, 'hudfont.h'), 'w').write('#define HUD_CHARS %d\n' % hud.nchars)
         open(os.path.join(shared, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % hud.nchars)
-    blob = open(statef, 'rb').read()
+    blob = sp_res[stage]['state'] if statef in ('pkl', '-') else open(statef, 'rb').read()
 
     cells = set()         # (code, col, fx, fy) for h != 2 (16x16)
     tall_cells = set()    # (even_code, col, fx, fy) for h == 2 (16x32)
@@ -115,17 +115,19 @@ def main():
         elif pat == 3:
             m.ram[0x94] = 0
             # also crouch, walk left, jump, fire
-        nfr = 1800 if pat == 0 else 600
+        nfr = 1400 if pat == 0 else 500
         for i in range(nfr):
             if pat == 3:
                 bits = (0x04 if (i // 40) % 2 else 0x08) | (0x02 if (i % 50) < 10 else 0) | (0x10 if i % 4 < 2 else 0) | (0x20 if i % 45 < 10 else 0)
+            elif stage >= 5:
+                bits = (0x04 if (i // 80) % 2 else 0x08) | 0x01 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 40 < 12 else 0)
             else:
                 bits = 0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0)
             m.in0 = 0xFF ^ bits
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, codes_by_col)
 
-    # 2. Spawn every enemy type that appears on this stage + boss + pickups + death anims!
+    # 2. Spawn every enemy type that appears on this stage (spawn_lists + spawn_timed + boss special) + pickups + death anims!
     spaces = A.load_syms(os.path.join(HERE, '..', '..', 'disasm', 'oscar.sym'))
     sub_syms = {s.name: a for a, s in spaces['sub'].items()}
     smem = D.build(romdir, 'sub')
@@ -139,9 +141,26 @@ def main():
                 fl, ty = smem.b(p + 3 + 4 * k), smem.b(p + 4 + 4 * k)
                 stage_types.add(ty & 0x7F)
                 first_fl.setdefault(ty & 0x7F, fl)
-    # Stage 1 special boss spawn (sub_5FC2 spawns enemy type 0x20 at scroll_x >= $0700)
-    if stage == 0:
-        stage_types |= {0x20}
+    # Also include spawn_timed enemy types for this stage (sub D_D91F / D_D9AF)
+    timed_tbl = smem.w(0xD91F + 2 * stage)
+    for i in range(16):
+        b0 = smem.b(timed_tbl + 2 * i)
+        b1 = smem.b(timed_tbl + 2 * i + 1)
+        if b0 < 0x80:
+            tp = 0xD9AF + b1 * 8
+            for k in range(4):
+                ty = smem.b(tp + 2 * k)
+                if ty < 44:
+                    stage_types.add(ty)
+    # Stage end bosses (from sub spawn_stage_special_tab $5FB2)
+    BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
+    stage_types |= BOSS_TYPES.get(stage, set())
+    # Lifts on Stages 5-8 (idx 4..7): sprites_lifts draws 16x16 codes $026C, $026D in colour 5
+    if stage >= 4:
+        for cd in (0x026C, 0x026D):
+            if m.sprites[cd].any():
+                cells.add((cd, 5, 0, 0))
+                codes_by_col.add((cd, 5))
 
     for ty in sorted(stage_types):
         if ty >= 44: continue
@@ -193,20 +212,34 @@ def main():
         m.run_frame()
         collect_sprbuf(m, cells, tall_cells, codes_by_col)
 
-    # 4b. Stage 1 end boss arena (scroll_x >= $0700 spawns enemy_20 with flags=0x81)
-    if stage == 0:
+    # 4b. Stage end boss arena warp (triggers spawn_stage_special_tab with flags=0x81)
+    BOSS_ARENA = {
+        # stage: (scroll_x, scroll_y, player_x, player_y, area)
+        0: (0x0700, 0x0068, 0x0740, 0x00B0, 1),
+        1: (0x0700, 0x0000, 0x0740, 0x0090, 3),
+        2: (0x06F0, 0x0010, 0x0730, 0x00A0, 5),
+        3: (0x06C0, 0x0000, 0x0710, 0x0080, 7),
+        4: (0x0640, 0x0000, 0x06A0, 0x00C0, 9),
+        5: (0x0000, 0x0600, 0x0080, 0x06A0, 11),
+        6: (0x0040, 0x0050, 0x0090, 0x00A0, 13),
+        7: (0x0080, 0x0080, 0x00E8, 0x00B0, 14),
+    }
+    if stage in BOSS_ARENA:
+        sx, sy, px, py, ar = BOSS_ARENA[stage]
         m.restore(blob); m.dsw1 = 0xBF
-        m.ram[0x87], m.ram[0x88] = 0x07, 0x00
-        m.ram[0x84], m.ram[0x85] = 0x00, 0x68
-        m.ram[0x21], m.ram[0x22] = 0x07, 0x40
-        m.ram[0x1E], m.ram[0x1F] = 0x00, 0xB0
-        m.ram[0x80] = 1
-        for i in range(400):
+        m.ram[0x87], m.ram[0x88] = (sx >> 8) & 255, sx & 255
+        m.ram[0x84], m.ram[0x85] = (sy >> 8) & 255, sy & 255
+        m.ram[0x21], m.ram[0x22] = (px >> 8) & 255, px & 255
+        m.ram[0x1E], m.ram[0x1F] = (py >> 8) & 255, py & 255
+        m.ram[0x80] = ar
+        m.ram[0x70] &= 0x7F
+        for i in range(360):
             m.ram[0x42] = 3
             m.in0 = 0xFF ^ (0x10 if i % 4 < 2 else 0) ^ (0x20 if i % 35 < 10 else 0)
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, codes_by_col)
-        # Ensure all 46 static enemy_20 sprite codes ($280..$2AD) in normal colour 5 are present (16x32 tall pairs + 16x16 fallback)
+    if stage == 0:
+        # Ensure all 46 static enemy_20 sprite codes ($280..$2AD) in normal colour 5 are present
         for cd in range(0x280, 0x2AE, 2):
             if m.sprites[cd].any() or m.sprites[cd + 1].any():
                 tall_cells.add((cd, 5, 0, 0))

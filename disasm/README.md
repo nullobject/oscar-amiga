@@ -11,7 +11,10 @@ contain ROM code, so they go to `out/` and are never committed.
 python3 -I tools/covtrace.py roms out/cov.pkl - 600
 python3 -I tools/covtrace.py roms out/cov.pkl out/frames/boot.state 4000 coin=700 start=760 play=800 dsw1=BF
 python3 -I tools/covtrace.py roms out/cov.pkl out/frames/boot.state 4000 coin=700 start=760 play=800 dsw1=BF pattern=mixed
-python3 -I tools/covtrace.py roms out/cov.pkl out/frames/boot.state 5000
+python3 -I tools/covtrace.py roms out/cov.pkl out/frames/boot.state 16000
+# the same plays again, ending the stage every 1500 frames to pass through all eight
+python3 -I tools/covtrace.py roms out/cov.pkl out/frames/boot.state 14000 coin=700 start=760 play=800 dsw1=BF clear=1500
+python3 -I tools/covtrace.py roms out/cov.pkl out/frames/boot.state 14000 coin=700 start=760 play=800 dsw1=BF clear=1500 pattern=mixed
 
 for p in main sub bank0 bank1 bank2 bank3; do
   python3 -I tools/annotate.py roms $p disasm/oscar.sym --cov out/cov.pkl --out out/$p.lst
@@ -19,6 +22,8 @@ done
 python3 -I tools/annotate.py roms main disasm/oscar.sym --cov out/cov.pkl --report
 python3 -I tools/ramxref.py roms disasm/oscar.sym out/cov.pkl 0000 07FF     # who touches each variable
 python3 -I tools/checklabels.py roms disasm/oscar.sym out/frames/boot.state 3000 coin=700 start=760 play=800 dsw1=BF
+python3 -I tools/spawnlist.py roms disasm/oscar.sym                         # enemy placements per type
+python3 -I tools/enemysheet.py roms disasm/oscar.sym out/frames/play0.state out/enemies
 ```
 
 In a listing, `?` after the address marks an instruction that no traced run
@@ -34,9 +39,11 @@ loops, which sweep across code) is never a jump table target, and neither is a
 byte the symbol file calls data. `annotate.py --report` counts bytes that are
 both decoded as code and read as data; it is 0 for both programs.
 
-Still open: three bad decodes in the sub program (DC4F, E73C, E7EA), in enemy
-routines no traced run reached. 39% of main's instructions and 27% of sub's have
-been executed; the rest wait for runs that reach stages 2-8.
+Still open: one bad decode in the sub program (DC4F), in an enemy routine no
+traced run reached. Half of main's instructions and 35% of sub's have been
+executed. The stage-skipping runs pass through all eight stages but the autopilot
+does not get far into each, so most enemy types beyond stage 1 are only reached
+statically.
 
 ## The machine, as far as it is labelled
 
@@ -73,14 +80,14 @@ main) is map data only.
 | `sparks` | 05D2 | 16 bytes each | sub |
 
 Byte 0 of every record is its flags: 80 in use, 40 dying (the death animation
-runs on a counter and then frees the record), 08 hidden, 04 special (enemies:
-handled by `enemy_special_tab` on byte 2 instead of the type routine). Byte 1 is
+runs on a counter and then frees the record), 08 hidden, 04 pickup (a killed enemy
+that carried an item turns into the item: `pickup_tab` on byte 2 takes over from the type routine). Byte 1 is
 the type.
 
 `shots` and `enemy_shots`: 2-4 world Y (16.8), 5-7 world X, 8-9 screen Y, 10-11
 screen X, 12-13 Y speed (8.8), 14-15 X speed, 20/21 animation and death counters.
 
-`enemies`: 2 state, 3-5 world Y, 6-8 world X, 9-10 screen Y, 11-12 screen X,
+`enemies`: 2 the item it carries (0 = none), 3-5 world Y, 6-8 world X, 9-10 screen Y, 11-12 screen X,
 13-14 Y speed, 15-16 X speed, 22 death counter; the rest is per type.
 
 Screen position = (scroll + 256 - world position) & 511 on both axes, which is
@@ -109,3 +116,20 @@ the difference to draw the newly uncovered tile column or row through one of
 four routines chosen by `scroll_mode`. `vblank_wait` writes the two words to the
 BAC06 scroll registers. `stage_load` and `map_draw_full` set up an area: 32-byte
 record at `stage_records`, then the whole 4 x 256-cell tilemap.
+
+### Enemy placement and types
+
+`spawn_lists` (sub) holds, per stage, one list for each 256-pixel strip along the
+scroll axis: a count, then Y / 8, X / 8, flags and carried item, type for each
+enemy. `spawn_from_list` starts an entry in a free `enemies` record when the
+scroll edge (`spawn_edge`) reaches its cell. `tools/spawnlist.py` decodes the
+lists, `tools/enemytypes.py` watches the table during a run, and
+`tools/enemysheet.py` puts one enemy of each type on screen, measures it and
+saves a picture to `out/`. The 44 update and draw routines are labelled
+`enemy_NN_update` / `enemy_NN_draw` with where each type is placed; they still
+need names that say what each enemy is. Types 0E, 0F, 21, 23, 24, 25 and 26 draw
+6 to 23 sprite entries and are the bosses or their parts.
+
+Enemies test the ground through `terrain_at`, which reads `terrain_map`: a
+coarse solid/empty map of the stage, 32 bytes a row, copied to shared RAM by
+`terrain_load` at stage setup.

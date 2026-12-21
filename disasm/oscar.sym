@@ -50,6 +50,8 @@ ram 0058 margin_bottom
 ram 0065 demo_pos               ; offset into demo_script
 ram 0066 demo_hold              ; frames left for the current demo input
 ram 0067 demo_input
+ram 0061 probe_y                ; world position (61-62, 63-64) that terrain_at looks up
+ram 0063 probe_x
 ram 006A spawn_edge             ; furthest scroll position whose enemies have been spawned (sub)
 ram 0077 autoscroll_dir         ; non-zero: scroll Y moves by itself towards autoscroll_to
 ram 0078 autoscroll_to
@@ -81,7 +83,7 @@ ram 05D2 sparks                 ; 16-byte records, explosion debris
 ram 0712 save_p1                ; player_block of player 1
 ram 0736 save_p2
 ram 075A hiscore_table
-ram 0800 spawn_list             ; this stage's enemy placements, copied in by the sub CPU
+ram 0800 terrain_map            ; this stage's solid/empty map for the enemies, 32 bytes a row, copied in by the sub CPU
 ram 0A00 stage_records          ; 15 x 32 bytes, copied from the sub ROM at boot
 ram 0BE0 demo_script            ; pairs of (frames, input) for the attract mode
 ram 1000 shared_tables          ; 1000-17DF, copied from the sub ROM at boot
@@ -170,7 +172,7 @@ main B545 sprites_lifts
 main B5A3 sprites_enemies       ; one draw routine per enemy type
 main B64B enemy_draw_tab ptrs x44
 main B6A3 enemy_dying_draw_tab ptrs x44
-main B6FB enemy_special_draw_tab ptrs x9
+main B6FB pickup_draw_tab ptrs x9
 main E577 sprites_enemy_shots
 main E5DD enemy_shot_draw_tab ptrs x13
 main E83B sprites_sparks
@@ -214,8 +216,8 @@ sub 4055 irq_frame              ; raised by the main CPU once a frame, or with a
 sub 407F irq_command
 sub 4092 command_tab ptrs x1
 sub 4094 cmd_stage_setup
-sub 409D spawn_list_load        ; copies the stage's enemy placements to spawn_list
-sub 40C1 spawn_list_ptrs words
+sub 409D terrain_load           ; copies the stage's terrain map to terrain_map
+sub 40C1 terrain_ptrs words      ; per stage: address and length
 sub 4DE1 lifts_init
 sub 4F17 demo_script_load
 sub 4F35 demo_script_ptrs dptrs x4
@@ -225,14 +227,113 @@ sub 551D shared_tables_rom bytes
 sub 5CFD cmd_self_test
 sub 5D33 spawn
 sub 5D3C spawn_from_list        ; starts the enemies whose position the scroll has reached
+sub D437 spawn_lists words x8      ; per stage: pointers to one placement list per 256-pixel strip (tools/spawnlist.py)
 sub 5E43 spawn_timed
 sub 5FA5 spawn_stage_special
 sub 6263 enemies_update         ; walks the enemies table and calls each type's routine
 sub 62F6 enemy_type_tab ptrs x44
-sub 634E enemy_special_tab ptrs x9
+sub 634E pickup_tab ptrs x9      ; a killed enemy that carries an item becomes a pickup (flags 84); byte 2 selects the item
 sub C891 enemy_shots_update
 sub C8E6 enemy_shot_type_tab ptrs x13
 sub CFF8 lifts_update
+sub C825 terrain_at              ; looks up probe_y / probe_x in terrain_map
 sub D132 shots_hit_enemies
 sub D3CD sparks_update
 sub F937 rom_checksum
+
+; ---------------------------------------------------------------- enemy types
+; One update routine (sub) and one draw routine (main) per type. Stages are where spawn_lists
+; places the type (tools/spawnlist.py); sprite counts were measured with tools/enemysheet.py.
+; Types that are never placed are started by other code: bosses' parts, timed and special spawns.
+sub 6360 enemy_00_update          ; placed 33 times, stages 1, 2, 3, 4, 5, 6, 7
+main B70D enemy_00_draw
+sub 64B5 enemy_01_update          ; placed 13 times, stages 1, 5, 6, 7, 8
+main B798 enemy_01_draw
+sub 6727 enemy_02_update          ; placed 8 times, stages 2, 4, 5
+main B823 enemy_02_draw
+sub 6BF7 enemy_03_update          ; placed 2 times, stages 4
+main B8FC enemy_03_draw
+sub 6F7C enemy_04_update          ; placed 5 times, stages 1, 3
+main BA5F enemy_04_draw
+sub 72D6 enemy_05_update          ; placed 19 times, stages 1, 4, 5, 6, 7, 8
+main BB69 enemy_05_draw
+sub 77D4 enemy_06_update          ; placed 5 times, stages 5, 7, 8; 4 sprite entries
+main BC0B enemy_06_draw
+sub 7AEA enemy_07_update          ; placed 2 times, stages 4, 7
+main BD30 enemy_07_draw
+sub 7D71 enemy_08_update          ; placed 10 times, stages 2, 5, 6, 7, 8; 4 sprite entries
+main BDBF enemy_08_draw
+sub 7FF6 enemy_09_update          ; placed 10 times, stages 1, 2, 3, 5, 6, 7, 8; 4 sprite entries
+main BFC2 enemy_09_draw
+sub 81FD enemy_0A_update          ; never placed
+main C0D9 enemy_0A_draw
+sub 82C9 enemy_0B_update          ; placed 4 times, stages 2, 4, 5; 4 sprite entries
+main C0FD enemy_0B_draw
+sub 84C3 enemy_0C_update          ; placed 13 times, stages 3, 6, 7, 8; 4 sprite entries
+main C220 enemy_0C_draw
+sub 8883 enemy_0D_update          ; placed 3 times, stages 4, 5, 7
+main C33B enemy_0D_draw
+sub 8ADB enemy_0E_update          ; never placed; 9 sprite entries
+main C3D3 enemy_0E_draw
+sub 8D52 enemy_0F_update          ; never placed; 21 sprite entries
+main C69D enemy_0F_draw
+sub 92B0 enemy_10_update          ; never placed
+main C994 enemy_10_draw
+sub 94D3 enemy_11_update          ; placed 2 times, stages 4
+main CA97 enemy_11_draw
+sub 95E4 enemy_12_update          ; never placed; does nothing
+main CAF0 enemy_12_draw
+sub 95E5 enemy_13_update          ; never placed
+;   type 13 shares the draw routine at C0D9
+sub 9624 enemy_14_update          ; never placed
+main CB78 enemy_14_draw
+sub 9751 enemy_15_update          ; placed 1 times, stages 2; 6 sprite entries
+main CC03 enemy_15_draw
+sub 994A enemy_16_update          ; never placed; does nothing
+main CC55 enemy_16_draw
+sub 994B enemy_17_update          ; placed 14 times, stages 1, 2, 3, 4, 6, 7, 8
+main CC97 enemy_17_draw
+sub 9A4B enemy_18_update          ; placed 11 times, stages 1, 4, 5, 7
+main CCE8 enemy_18_draw
+sub 9B8B enemy_19_update          ; placed 15 times, stages 4, 5, 6, 7, 8
+main CD26 enemy_19_draw
+sub 9CC8 enemy_1A_update          ; placed 12 times, stages 1, 2, 3, 4, 5, 7
+main CD60 enemy_1A_draw
+sub 9E02 enemy_1B_update          ; placed 13 times, stages 2, 5, 6, 8
+main CD9A enemy_1B_draw
+sub 9F5C enemy_1C_update          ; placed 9 times, stages 5, 6
+main CE0F enemy_1C_draw
+sub A07E enemy_1D_update          ; placed 31 times, stages 2, 3, 8
+main CE40 enemy_1D_draw
+sub A0BA enemy_1E_update          ; placed 2 times, stages 8
+main CE60 enemy_1E_draw
+sub A177 enemy_1F_update          ; never placed
+main CEC0 enemy_1F_draw
+sub A484 enemy_20_update          ; placed 2 times, stages 7
+main CF6E enemy_20_draw
+sub A84A enemy_21_update          ; placed 1 times, stages 8; 13 sprite entries
+main D0E7 enemy_21_draw
+sub AD0B enemy_22_update          ; never placed; does nothing
+main D3A1 enemy_22_draw
+sub AD0C enemy_23_update          ; never placed; 6 sprite entries
+main D3A2 enemy_23_draw
+sub B1CF enemy_24_update          ; placed 1 times, stages 8; 23 sprite entries
+main D5F0 enemy_24_draw
+sub B6D9 enemy_25_update          ; placed 1 times, stages 8; 12 sprite entries
+main DAA0 enemy_25_draw
+sub BDE8 enemy_26_update          ; placed 1 times, stages 1; 6 sprite entries
+main DF8D enemy_26_draw
+sub BF49 enemy_27_update          ; placed 5 times, stages 5
+main E04F enemy_27_draw
+sub C03D enemy_28_update          ; placed 2 times, stages 3, 4
+main E0C0 enemy_28_draw
+sub C20A enemy_29_update          ; never placed
+main E0E5 enemy_29_draw
+sub C524 enemy_2A_update          ; placed 9 times, stages 3
+main E131 enemy_2A_draw
+sub C5D8 enemy_2B_update          ; placed 3 times, stages 3
+main E16E enemy_2B_draw
+main E197 enemy_dying_draw_small
+main E238 enemy_dying_draw_b
+main E2D9 enemy_dying_draw_large
+main E26E enemy_dying_draw_d

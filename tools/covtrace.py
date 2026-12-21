@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""covtrace.py romdir cov.pkl startstate|- nframes [coin=N start=N play=N pattern=right|mixed dsw1=HEX save=path]
+"""covtrace.py romdir cov.pkl startstate|- nframes [coin=N start=N play=N pattern=right|mixed dsw1=HEX clear=N save=path]
 
 Run the emulated machine and record, for both CPUs, what the program really does:
   exec   every address an instruction started at
   rom    ROM bytes read as data, with the instructions that read them
   ram    RAM/IO addresses, with the instructions that read ('r') and wrote ('w') them
   calls  indirect jump/call targets, with the instruction that jumped
+clear=N ends the stage every N frames of play, to reach all eight stages.
 The result is merged into cov.pkl, so several runs (boot, attract, play) add up.
 ROM keys for the main CPU's banked window 4000-7FFF are (bank << 16) | address.
 
@@ -114,6 +115,7 @@ def main():
     if 'dsw1' in opts: m.dsw1 = int(opts['dsw1'], 16)
     coin_at = int(opts.get('coin', -1)); start_at = int(opts.get('start', -1)); play_from = int(opts.get('play', 1 << 30))
     pattern = opts.get('pattern', 'right')
+    clear_every = int(opts.get('clear', 0))
     t = time.time()
     for i in range(n):
         if i == coin_at: m.coin()
@@ -132,6 +134,8 @@ def main():
                 if k % 6 < 3: in0 |= 0x10
                 if k % 45 < 14: in0 |= 0x20
                 if (k // 100) % 5 == 4: in0 |= 0x01
+        if clear_every and i > play_from and (i - play_from) % clear_every == 0:
+            m.ram[0x7B] |= 0x40         # player_flags: stage cleared, so the run moves on to the next stage
         m.in0 = 0xFF ^ in0
         for line in range(LINES):
             m.vblank = 1 if (line < 8 or line >= 248) else 0
@@ -150,7 +154,7 @@ def main():
               % (name, len(c.exec), len(rom), len(c.ram), len(c.calls)))
     pickle.dump(out, open(covf, 'wb'))
     if 'save' in opts: open(opts['save'], 'wb').write(m.snapshot())
-    print('%.0fs for %d frames, now at frame %d, stage %d' % (time.time() - t, n, m.frame, m.ram[0x10]))
+    print('%.0fs for %d frames, now at frame %d, stage %d' % (time.time() - t, n, m.frame, m.ram[0x7F]))
 
 
 if __name__ == '__main__':

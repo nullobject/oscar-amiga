@@ -18,7 +18,8 @@ twice per picture.
 
 - `tools/` — analysis tools for the arcade game (Python 3, numpy, Pillow)
   - `dis6809.py`, `autotrace.py` — 6809 disassembler that follows jump tables
-  - `covtrace.py`, `annotate.py`, `ramxref.py`, `checklabels.py` — labelled
+  - `covtrace.py`, `annotate.py`, `ramxref.py`, `checklabels.py`, `spawnlist.py`,
+    `enemytypes.py`, `enemysheet.py` — labelled
     listings with code and data separated, from `disasm/oscar.sym` and a trace of
     what the emulated machine executes and reads (see `disasm/README.md`)
   - `m6809.py`, `oscar_emu.py` — emulator for the two game CPUs and the video

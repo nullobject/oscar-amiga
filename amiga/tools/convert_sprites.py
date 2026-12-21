@@ -4,8 +4,8 @@
 usage: convert_sprites.py <romdir> <play.state> <nframes> <outdir> [skip]   (needs <outdir>/stage.pal, ref_map.png)
 
 Each arcade sprite entry (w x h cells of 16x16) becomes one bob, split into pieces at most
-32px wide; pieces with no pixels are dropped. Bobs are unique by image after remapping to
-the 32-colour Amiga palette.
+32px wide; pieces with no pixels are dropped and the rest are trimmed to the bounding
+box of their pixels. Bobs are unique by image after remapping to the 32-colour Amiga palette.
 
   bobs.bank    chip data: per bob, image then mask; 5 planes interleaved, w words per plane row
   bobs.tab     per bob: uint16 w_words, uint16 h_px, uint32 offset into bobs.bank
@@ -75,7 +75,14 @@ for i in range(SKIP + nframes):
         for cx in range(0, w, 2):                       # pieces at most 2 cells (32px) wide
             piece = img[:, cx * 16:(cx + 2) * 16]
             if not piece.any(): continue
-            px, py = left + cx * 16, top
+            # Trim to the bounding box of the non-transparent pixels (to the pixel:
+            # the blit shifts anyway), then pad the width back up to whole words.
+            ys = np.nonzero(piece.any(axis=1))[0]; xs = np.nonzero(piece.any(axis=0))[0]
+            tx, ty = int(xs[0]), int(ys[0])
+            piece = piece[ty:int(ys[-1]) + 1, tx:int(xs[-1]) + 1]
+            padw = -piece.shape[1] % 16
+            if padw: piece = np.pad(piece, ((0, 0), (0, padw)))
+            px, py = left + cx * 16 + tx, top + ty
             if px >= 256 or px + piece.shape[1] <= 0 or py >= 248 or py + piece.shape[0] <= 8: continue
             k = (piece.shape, piece.tobytes())
             if k not in bob_index:

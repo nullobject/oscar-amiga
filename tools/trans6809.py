@@ -1617,6 +1617,7 @@ class Transcoder:
                 ('oscar_m_irq_handler', 0xF804),
                 ('oscar_m_nmi_coin', 0xF859),
                 ('oscar_m_stage_load', 0x831F),
+                ('oscar_m_stage_advance', 0x8785),
                 ('oscar_m_player_dead_step', 0x80DC),
                 ('oscar_m_stage_cleared_step', 0x81D1),
             ]

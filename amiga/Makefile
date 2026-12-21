@@ -126,16 +126,23 @@ build/sprites_asm.o: src/sprites_asm.s
 $(PLAY_EXE): $(PLAY_OBJ)
 	vc $(CONFIG) -lamiga -lauto -o $@ $^
 
-live-assets:
-	mkdir -p build/live_stage1
-	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/live_stage1 $(COLOURS)
-	cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/live_stage1
-	$(PY) tools/pack_stage.py build/live_stage1 build/live1.pak
+LIVE_PACKS = build/live1.pak build/live2.pak build/live3.pak build/live4.pak \
+             build/live5.pak build/live6.pak build/live7.pak build/live8.pak
 
-build/live1.pak:
+live-assets:
+	@for s in 0 1 2 3 4 5 6 7; do \
+	  n=$$((s + 1)); \
+	  mkdir -p build/live_stage$$n; \
+	  echo "=== Building live$$n.pak (stage $$s) ==="; \
+	  (cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl pkl $$s amiga/build/live_stage$$n $(COLOURS)) || exit 1; \
+	  (cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl pkl $$s amiga/build/live_stage$$n) || exit 1; \
+	  $(PY) tools/pack_stage.py build/live_stage$$n build/live$$n.pak || exit 1; \
+	done
+
+$(LIVE_PACKS):
 	@echo "$@ is missing: run 'make live-assets' first"; false
 
-play: $(PLAY_EXE) build/live1.pak
+play: $(PLAY_EXE) $(LIVE_PACKS)
 
 PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
 run-play: play

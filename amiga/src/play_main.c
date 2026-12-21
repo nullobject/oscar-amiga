@@ -1,19 +1,23 @@
-/* Psycho-Nics Oscar -- Live Playable Amiga OCS Port (Stage 1 Vertical Slice).
+/* Psycho-Nics Oscar -- Live Playable Amiga OCS Port (All 8 Stages).
  *
  * Runs the statically transcoded dual-6809 game logic (main + sub) natively on
  * 68000, translating live MXC06 sprite_ram -> Amiga bobs and text_ram -> copper
  * HUD strip on the 25 fps double-buffered OCS playfield (two game ticks per
- * picture).
+ * picture). Supports all 8 stages (horizontal Stages 1-5 and vertical Stages
+ * 6-8) with live disk stage loading on 1 MB Chip-only A500.
  *
  * Controls:
  *   Joystick Port 2: Directions, Button 1 = Fire, Button 2 = Jump (or Up+Fire)
  *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
- *             Return / C / Right Alt = Select Weapon, 1 = Restart, Esc / LMB = Quit
+ *             Return / C / Right Alt = Select Weapon, 1 = Restart,
+ *             F1-F8 = Jump to Stage 1-8, Esc / LMB = Quit
  *
  * Build flags:
- *   -DAUTOPLAY       drive Stage 1 with the arcade autopilot for automated testing
- *   -DBENCH          run 550 pictures (1100 game ticks) with autopilot, write result.txt and exit
- *   -DFREEZE=n       stop after n game ticks (for screenshot capture)
+ *   -DAUTOPLAY         drive stage with autopilot for automated testing
+ *   -DBENCH            run 550 pictures (1100 game ticks) with autopilot, write play_result.txt and exit
+ *   -DTEST_ALL_STAGES  load and run every stage 1..8 (60 pictures each), log RAM & sprites to play_result.txt
+ *   -DSTART_STAGE=n    start directly on stage n (1..8)
+ *   -DFREEZE=n         stop after n game ticks (for screenshot capture)
  */
 #include <clib/exec_protos.h>
 #include <clib/graphics_protos.h>
@@ -47,6 +51,7 @@ extern const uint8_t *oscar_stage_bank;
 
 extern void oscar_init_1p(void);
 extern void oscar_stage_vars_init_c(void);
+extern void oscar_stage_advance_c(void);
 extern void oscar_run_frame(void);
 
 #define SYNC_LINE FLIP_LINE
@@ -76,7 +81,7 @@ uint32_t clock_tick(void) {
 
 /* ---- Direct Amiga keyboard (CIAA) + Joystick Port 2 polling (interrupts off) ---- */
 static uint8_t key_state[128];
-static uint8_t want_quit, want_restart;
+static uint8_t want_quit, want_restart, want_stage;
 
 static void poll_keyboard(void) {
   volatile uint8_t *ciaa_sdr = (volatile uint8_t *)0xbfec01;
@@ -99,15 +104,24 @@ static void poll_keyboard(void) {
     uint8_t code = k & 0x7F;
     key_state[code] = up ? 0 : 1;
     if (!up) {
-      if (code == 0x45) want_quit = 1;    /* Esc */
-      if (code == 0x01) want_restart = 1; /* 1 */
+      if (code == 0x45) want_quit = 1;                         /* Esc */
+      if (code == 0x01) want_restart = 1;                      /* 1 */
+      if (code >= 0x50 && code <= 0x57) want_stage = (uint8_t)(code - 0x50 + 1); /* F1-F8 */
     }
   }
 }
 
+static uint8_t cur_stage = 1;
+
 static uint8_t read_live_in0(uint32_t tick) {
-#if defined(AUTOPLAY) || defined(BENCH)
-  uint8_t bits = 0x08 | ((tick % 6 < 3) ? 0x10 : 0) | ((tick % 70 < 12) ? 0x20 : 0);
+#if defined(AUTOPLAY) || defined(BENCH) || defined(TEST_ALL_STAGES)
+  uint8_t bits;
+  if (cur_stage >= 6) {
+    bits = (uint8_t)((((tick / 80) & 1) ? 0x04 : 0x08) | 0x01 |
+                     ((tick % 6 < 3) ? 0x10 : 0) | ((tick % 40 < 12) ? 0x20 : 0));
+  } else {
+    bits = (uint8_t)(0x08 | ((tick % 6 < 3) ? 0x10 : 0) | ((tick % 70 < 12) ? 0x20 : 0));
+  }
   return (uint8_t)(0xFF ^ bits);
 #else
   poll_keyboard();
@@ -139,29 +153,98 @@ static uint8_t read_live_in0(uint32_t tick) {
 }
 
 static struct Stage stage;
+static uint8_t pending_stage_change;
+static uint8_t pending_keep_player;
 
 static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   oscar_in0 = read_live_in0(tick);
   oscar_skip_sprdma = skip_dma;
   oscar_run_frame();
 
-  /* Handle Stage 1 death / clear restart cleanly */
+  /* Handle death respawn / stage clear advancement cleanly */
   uint8_t flags = oscar_ram[0x7B];
   if (flags & 0x80) {
     if (++oscar_ram[0x28] >= 0xC0) {
-      if (oscar_ram[0x7D] == 0) oscar_init_1p();
-      else {
+      if (oscar_ram[0x7D] == 0) {
+        pending_stage_change = 1;
+        pending_keep_player = 0;
+      } else {
         oscar_ram[0x7D]--;
         oscar_stage_vars_init_c();
+        hud_sync_reset();
       }
-      hud_sync_reset();
     }
   } else if (flags & 0x40) {
     if (++oscar_ram[0x29] >= 0x80) {
-      oscar_init_1p();
-      hud_sync_reset();
+      if (cur_stage < 8) {
+        pending_stage_change = (uint8_t)(cur_stage + 1);
+        pending_keep_player = 1;
+      } else {
+        pending_stage_change = 1;
+        pending_keep_player = 0;
+      }
     }
   }
+}
+
+static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct StageChip *schip, uint32_t *flipped_out) {
+  disk_begin();
+  bool ok = stage_change(&stage, stage_num, schip);
+  disk_end();
+  if (!ok || !stage.spr_lut || !stage.rom_bank) return false;
+
+  cur_stage = stage_num;
+  oscar_stage_bank = stage.rom_bank;
+  oscar_live_nocopy = 1;
+  oscar_dsw0 = 0x7F;
+  oscar_dsw1 = 0xBF;
+  oscar_in0 = oscar_in1 = 0xFF;
+  oscar_in2 = 0x7F;
+  oscar_idle_override = -1;
+  oscar_idle_sub_override = -1;
+
+  if (keep_player) {
+    oscar_ram[0x7F] = (uint8_t)(stage_num - 1);
+    oscar_ram[0x80] = (uint8_t)((stage_num - 1) * 2);
+    oscar_ram[0x7B] &= (uint8_t)~0xC0;
+    oscar_ram[0x29] = 0;
+    oscar_stage_advance_c();
+  } else {
+    oscar_init_1p();
+    if (stage_num > 1) {
+      oscar_ram[0x7F] = (uint8_t)(stage_num - 1);
+      oscar_ram[0x80] = (uint8_t)((stage_num - 1) * 2);
+      oscar_stage_vars_init_c();
+    }
+  }
+
+  /* Run 2 initial ticks so sprites, HUD & camera are populated cleanly */
+  step_game_tick(0, 1);
+  step_game_tick(1, 0);
+
+  int16_t cam_x = (int16_t)oscar_scroll_x;
+  int16_t cam_y = (int16_t)(oscar_scroll_y + 8);
+  for (short i = 0; i < 2; i++) {
+    scene_begin(cam_x, cam_y);
+    blit_wait();
+    scene_flip();
+  }
+#if !defined(NOHUD)
+  hud_clear();
+  for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
+  hud_sync_reset();
+  hud_sync_ram(oscar_ram);
+  for (short i = 0; i < 2; i++) {
+    hud_draw();
+    hud_flip();
+  }
+#endif
+  wait_line(DISPLAY_TOP - 16);
+  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+  wait_line(SYNC_LINE);
+  clock_tick();
+  *flipped_out = clock_tick();
+  return true;
 }
 
 int main(void) {
@@ -197,12 +280,16 @@ int main(void) {
   custom.potgo = 0xFF00; /* enable Button 2 pull-up */
   clock_last = BEAM_LINE();
 
-  /* Load Stage 1 live pack (live1.pak) */
+  /* Load initial live stage pack (default Stage 1, or -DSTART_STAGE=1..8) */
+#if defined(START_STAGE)
+  uint8_t start_stage = START_STAGE;
+#else
+  uint8_t start_stage = 1;
+#endif
   struct StageChip schip;
-  disk_begin();
-  ok = stage_change(&stage, 1, &schip);
-  disk_end();
-  if (!ok || !stage.spr_lut || !stage.rom_bank) {
+  uint32_t flipped = 0;
+  ok = load_live_stage(start_stage, 0, &schip, &flipped);
+  if (!ok) {
     custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
     custom.intena = INTF_SETCLR | INTF_INTEN;
     custom.dmacon = DMAF_SETCLR | old_dma;
@@ -217,68 +304,57 @@ int main(void) {
     hud_cleanup();
 #endif
     scene_cleanup();
-    printf("Cannot load live1.pak (free_display=%lu, chip_need=%lu, any_need=%lu).\n",
-           (unsigned long)chip_display, (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+    printf("Cannot load live%u.pak (free_display=%lu, chip_need=%lu, any_need=%lu).\n",
+           (unsigned)start_stage, (unsigned long)chip_display, (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
     FILE *err = fopen("play_result.txt", "w");
     if (err) {
-      fprintf(err, "OOM: chip_before=%lu chip_display=%lu chip_need=%lu any_need=%lu\n",
-              (unsigned long)chip_before, (unsigned long)chip_display,
+      fprintf(err, "OOM stage %u: chip_before=%lu chip_display=%lu chip_need=%lu any_need=%lu\n",
+              (unsigned)start_stage, (unsigned long)chip_before, (unsigned long)chip_display,
               (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
       fclose(err);
     }
     return 1;
   }
 
-  /* Bind Stage 1's 16KB ed09 ROM bank and boot 1-player Stage 1 game logic */
-  oscar_stage_bank = stage.rom_bank;
-  oscar_live_nocopy = 1;
-  oscar_dsw0 = 0x7F;
-  oscar_dsw1 = 0xBF;
-  oscar_in0 = oscar_in1 = 0xFF;
-  oscar_in2 = 0x7F;
-  oscar_idle_override = -1;
-  oscar_idle_sub_override = -1;
-  oscar_init_1p();
-
-  /* Run 2 initial ticks so sprites & camera are populated cleanly */
-  step_game_tick(0, 1);
-  step_game_tick(1, 0);
-
-  /* Fill both playfield & HUD buffers before turning raster DMA on */
   int16_t cam_x = (int16_t)oscar_scroll_x;
   int16_t cam_y = (int16_t)(oscar_scroll_y + 8);
-  for (short i = 0; i < 2; i++) {
-    scene_begin(cam_x, cam_y);
-    blit_wait();
-    scene_flip();
-  }
-#if !defined(NOHUD)
-  hud_clear();
-  for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
-  hud_sync_reset();
-  hud_sync_ram(oscar_ram);
-  for (short i = 0; i < 2; i++) {
-    hud_draw();
-    hud_flip();
-  }
-#endif
-  wait_line(DISPLAY_TOP - 16);
-  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
-  wait_line(SYNC_LINE);
-  clock_tick();
-  uint32_t flipped = clock_tick();
-
   uint32_t tick = 2;
   uint32_t pictures = 0, lg1_sum = 0, lg2_sum = 0, hud_sum = 0, sprc_sum = 0, draw_sum = 0, bobs_sum = 0;
   uint32_t ph_sum[SCENE_PHASES] = {0, 0, 0, 0};
   uint16_t logic_max = 0, draw_max = 0, total_max = 0;
   uint32_t took[4] = {0, 0, 0, 0};
+#if defined(TEST_ALL_STAGES)
+  struct StageTestLog {
+    uint8_t ok;
+    uint32_t chip_free, stage_chip, stage_any, bobs, missing;
+    uint16_t sx, sy, px, py;
+  } slog[8];
+  for (short i = 0; i < 8; i++) slog[i].ok = 0;
+  uint32_t stage_pics = 0, stage_bobs = 0, stage_miss0 = 0;
+  uint8_t test_idx = 0;
+#endif
 
   while (!want_quit && (*ciaa_pra & 0x40)) {
     if (want_restart) {
       want_restart = 0;
-      oscar_init_1p();
-      hud_sync_reset();
+      if (!load_live_stage(cur_stage, 0, &schip, &flipped)) break;
+      tick = 2;
+    }
+    if (want_stage) {
+      uint8_t ns = want_stage;
+      want_stage = 0;
+      if (ns >= 1 && ns <= 8) {
+        if (!load_live_stage(ns, 0, &schip, &flipped)) break;
+        tick = 2;
+      }
+    }
+    if (pending_stage_change) {
+      uint8_t ns = pending_stage_change;
+      uint8_t kp = pending_keep_player;
+      pending_stage_change = 0;
+      pending_keep_player = 0;
+      if (!load_live_stage(ns, kp, &schip, &flipped)) break;
+      tick = 2;
     }
 
     /* Mix raster beam into arcade RNG */
@@ -347,6 +423,29 @@ int main(void) {
       break;
     }
 #endif
+#if defined(TEST_ALL_STAGES)
+    stage_pics++;
+    stage_bobs += nbobs;
+    if (stage_pics >= 60) {
+      slog[test_idx].ok = 1;
+      slog[test_idx].chip_free = schip.free_loaded;
+      slog[test_idx].stage_chip = stage.chip_bytes;
+      slog[test_idx].stage_any = stage.any_bytes;
+      slog[test_idx].bobs = stage_bobs;
+      slog[test_idx].missing = sprites_missing - stage_miss0;
+      slog[test_idx].sx = oscar_scroll_x;
+      slog[test_idx].sy = oscar_scroll_y;
+      slog[test_idx].px = (uint16_t)(((uint16_t)oscar_ram[0x21] << 8) | oscar_ram[0x22]);
+      slog[test_idx].py = (uint16_t)(((uint16_t)oscar_ram[0x1E] << 8) | oscar_ram[0x1F]);
+      test_idx++;
+      if (test_idx >= 8) break;
+      stage_pics = 0;
+      stage_bobs = 0;
+      stage_miss0 = sprites_missing;
+      if (!load_live_stage((uint8_t)(test_idx + 1), 0, &schip, &flipped)) break;
+      tick = 2;
+    }
+#endif
 #if defined(BENCH)
     if (pictures >= 550) break;
 #endif
@@ -398,6 +497,15 @@ int main(void) {
             oscar_ram[0], oscar_ram[1], oscar_ram[2], oscar_scroll_x, oscar_scroll_y,
             ((unsigned)oscar_ram[0x21] << 8) | oscar_ram[0x22],
             ((unsigned)oscar_ram[0x1E] << 8) | oscar_ram[0x1F]);
+#if defined(TEST_ALL_STAGES)
+    for (short i = 0; i < 8; i++) {
+      fprintf(out, "stage %d: ok=%u chip_free=%lu stage_chip=%lu stage_any=%lu bobs=%lu missing=%lu scroll=(%u,%u) player=(%u,%u)\n",
+              i + 1, (unsigned)slog[i].ok, (unsigned long)slog[i].chip_free,
+              (unsigned long)slog[i].stage_chip, (unsigned long)slog[i].stage_any,
+              (unsigned long)slog[i].bobs, (unsigned long)slog[i].missing,
+              (unsigned)slog[i].sx, (unsigned)slog[i].sy, (unsigned)slog[i].px, (unsigned)slog[i].py);
+    }
+#endif
     fclose(out);
   }
   return 0;

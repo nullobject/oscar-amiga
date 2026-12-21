@@ -8,14 +8,16 @@
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 # DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
 # DEFS=-DNOPRI: wait for the blitter without giving it priority, for comparison.
+# DEFS=-DHUD_BOTTOM: the HUD strip below the playfield, not above it. DEFS=-DNOHUD: no HUD.
 # DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
 CONFIG = +kick13
 EXE = build/oscar
-SRC = src/main.c src/scene.c src/blit.c
-OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/assets.o
-ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/stage.front build/front.tab build/front.bank build/bobs.bank build/bobs.tab build/replay.bin build/replay.h
+SRC = src/main.c src/scene.c src/blit.c src/copper.c src/hud.c
+OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/hudcell.o build/assets.o
+ASSETS = build/stage.bank build/stage.map build/stage.pal build/stage.h build/stage.front build/front.tab build/front.bank build/bobs.bank build/bobs.tab build/replay.bin build/replay.h build/hud.font build/hudplay.bin build/hudfont.h
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
+OPT_hud = -O2
 
 # Rebuild when DEFS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
@@ -38,12 +40,15 @@ all: $(EXE)
 $(EXE): $(OBJ)
 	vc $(CONFIG) -lamiga -lauto -o $@ $^
 
-build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/defs.stamp
+build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 # -DNOBLIT and -DNOPRI in DEFS also reach the assembly.
 build/bobs.o: src/bobs.s build/stage.h build/defs.stamp
 	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) $(if $(findstring NOPRI,$(DEFS)),-DNOPRI=1) -o $@ $<
+
+build/hudcell.o: src/hudcell.s build/hudfont.h
+	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
 build/assets.o: src/assets.s $(ASSETS)
 	vasmm68k_mot -quiet -Fhunk -o $@ $<

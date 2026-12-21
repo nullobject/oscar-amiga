@@ -6,12 +6,15 @@
  * colours), drawn at 25 fps: each picture is shown for two video frames and
  * stands for two recorded frames, the way a port would run the game logic twice
  * per picture. There is no game logic here; -DLOGIC=n burns n raster lines twice
- * per picture in its place.
+ * per picture in its place. The arcade's HUD (its text layer and text colours,
+ * recorded with the gameplay) is replayed into the HUD strip.
  *
  * Left mouse button quits. On exit it writes result.txt (frame timing).
  *   -DBENCH     play the recording once, then exit
  *   -DFREEZE=n  stop on recorded frame n, odd (compare with build/refs/)
  *   -DLOOP_FIRST=n -DLOOP_END=m  play only recorded frames n (odd) up to m
+ *   -DHUD_BOTTOM  the HUD strip below the playfield, not above it
+ *   -DNOHUD     no HUD strip: the 240-line playfield alone
  *   -DOSINT     leave the system's interrupts running */
 #include <clib/exec_protos.h>
 #include <clib/graphics_protos.h>
@@ -25,6 +28,7 @@
 #include "blit.h"
 #include "common.h"
 #include "copper.h"
+#include "hud.h"
 #include "replay.h"
 #include "scene.h"
 #include "stage.h"
@@ -33,8 +37,9 @@ extern struct Custom custom;
 extern struct GfxBase *GfxBase;
 extern const uint16_t stage_pal[32];
 extern const uint16_t replay_data[];
+extern const uint16_t hud_replay[];
 
-#define SYNC_LINE (DIW_TOP + SCREEN_HEIGHT) // first line below the display
+#define SYNC_LINE FLIP_LINE
 #define FRAME_LINES 313
 // -DBLITHOG: give the blitter priority over the CPU ("blitter nasty").
 #if defined(BLITHOG)
@@ -42,19 +47,6 @@ extern const uint16_t replay_data[];
 #else
 #define BLITHOG_BIT 0
 #endif
-#define MOVE(reg, val) (reg), (val)
-
-static __chip uint16_t coplist_data[COP_WORDS] = {
-    MOVE(0x08e, DIWSTRT_VALUE), MOVE(0x090, DIWSTOP_VALUE),
-    MOVE(0x092, DDFSTRT_VALUE), MOVE(0x094, DDFSTOP_VALUE),
-    MOVE(0x100, BPLCON0_VALUE), MOVE(0x102, 0), MOVE(0x104, 0),
-    MOVE(0x108, 0), MOVE(0x10a, 0),
-    MOVE(0x0e0, 0), MOVE(0x0e2, 0), MOVE(0x0e4, 0), MOVE(0x0e6, 0),
-    MOVE(0x0e8, 0), MOVE(0x0ea, 0), MOVE(0x0ec, 0), MOVE(0x0ee, 0),
-    MOVE(0x0f0, 0), MOVE(0x0f2, 0),
-};
-uint16_t *coplist = coplist_data;
-
 void wait_line(uint16_t pos) {
   while (BEAM_LINE() != pos) continue;
 }
@@ -89,18 +81,6 @@ static void logic_tick(void) {
 #endif
 }
 
-static void copper_init(void) {
-  uint16_t *c = coplist + COP_COLOR - 1;
-  for (short i = 0; i < 32; i++) {
-    *c++ = (uint16_t)(0x180 + i * 2);
-    *c++ = stage_pal[i];
-  }
-  *c++ = 0xffff;
-  *c++ = 0xfffe;
-  coplist[COP_BPL1MOD] = SCENE_LINE_BYTES - FETCH_BYTES; // interleaved line minus the fetch
-  coplist[COP_BPL2MOD] = SCENE_LINE_BYTES - FETCH_BYTES;
-}
-
 // -DLOOP_FIRST=n -DLOOP_END=m: play only recorded frames n (odd) up to m.
 #if !defined(LOOP_FIRST)
 #define LOOP_FIRST 1
@@ -114,6 +94,23 @@ static const uint16_t *replay_at(uint16_t n) {
   return p;
 }
 
+#if !defined(NOHUD)
+// The HUD's recording: what the arcade's text layer and text colours did in
+// each recorded frame, as changes from the frame before.
+static const uint16_t *hud_at;
+static uint16_t hud_frames; // recorded frames applied so far
+/* Applies the recording up to and including recorded frame @p frame. */
+static void hud_replay_to(uint16_t frame) {
+  for (; hud_frames <= frame; hud_frames++) hud_at = hud_update(hud_at);
+}
+/* Starts the recording again from an empty strip. */
+static void hud_replay_rewind(void) {
+  hud_clear();
+  hud_at = hud_replay;
+  hud_frames = 0;
+}
+#endif
+
 // Timing results. Work per picture (erase, tile columns, bobs) in 32-line buckets.
 #define BUCKETS 24
 #define PICTURE_FRAMES 2 // video frames each picture is meant to stay up
@@ -121,8 +118,10 @@ static uint32_t pictures, work_sum, bobs_sum, video_frames;
 #define BUDGET (PICTURE_FRAMES * FRAME_LINES) // raster lines a picture has, logic included
 static uint16_t work_max, work_max_frame, work_over, work_hist[BUCKETS];
 static uint32_t took[4]; // pictures that stayed up 2, 3, 4, 5+ video frames
+static uint32_t hud_sum;  // raster lines spent on the HUD (part of the work)
+static uint16_t hud_max;
 #if defined(BENCH)
-static uint16_t work_log[REPLAY_FRAMES / 2 + 1][SCENE_PHASES + 3]; // every picture's timing, for work.txt
+static uint16_t work_log[REPLAY_FRAMES / 2 + 1][SCENE_PHASES + 4]; // every picture's timing, for work.txt
 #endif
 
 int main(void) {
@@ -130,7 +129,14 @@ int main(void) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
 
   uint32_t chip_before = AvailMem(MEMF_CHIP);
-  if (!scene_init()) {
+  bool ok = scene_init();
+#if !defined(NOHUD)
+  ok = hud_init() && ok;
+#endif
+  if (!ok) {
+#if !defined(NOHUD)
+    hud_cleanup();
+#endif
     scene_cleanup();
     puts("Not enough chip RAM.");
     return 1;
@@ -143,7 +149,7 @@ int main(void) {
   WaitBlit();
   uint16_t old_dma = custom.dmaconr;
 
-  copper_init();
+  copper_init(stage_pal);
   custom.dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_BLITTER;
   const uint16_t *rp = replay_at(LOOP_FIRST - 1);
   clock_last = BEAM_LINE();
@@ -153,8 +159,16 @@ int main(void) {
     blit_wait();
     scene_flip();
   }
+#if !defined(NOHUD)
+  hud_replay_rewind();
+  hud_replay_to(LOOP_FIRST - 1);
+  for (short i = 0; i < 2; i++) {
+    hud_draw();
+    hud_flip();
+  }
+#endif
   custom.dmacon = DMAF_SPRITE;
-  custom.cop1lc = (uint32_t)coplist;
+  custom.cop1lc = (uint32_t)copper_list();
   custom.dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER | BLITHOG_BIT;
 
   // frame: the recorded frame the picture being drawn shows. Two recorded
@@ -180,6 +194,11 @@ int main(void) {
 #if defined(BENCH)
     uint32_t front_before = scene_front_blits;
 #endif
+#if !defined(NOHUD)
+    hud_replay_to(frame); // the game logic's HUD writes, then the cells they changed
+    hud_draw();
+#endif
+    uint16_t hud_lines = (uint16_t)(clock_tick() - t0);
     scene_begin((int16_t)f[0], (int16_t)f[1]);
     f += 3;
     scene_bobs(f, count); // the arcade's draw order
@@ -189,7 +208,7 @@ int main(void) {
     uint16_t work = (uint16_t)(clock_tick() - t0);
     logic_tick();
 
-    // Flip below the display, once the picture on screen has had its two frames.
+    // Flip on the flip line, once the picture on screen has had its two frames.
     uint32_t now;
     for (;;) {
       wait_line(SYNC_LINE);
@@ -199,6 +218,9 @@ int main(void) {
       clock_tick();
     }
     scene_flip();
+#if !defined(NOHUD)
+    hud_flip();
+#endif
 
     uint16_t n = 0;
     for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;
@@ -207,6 +229,8 @@ int main(void) {
     video_frames += PICTURE_FRAMES + n;
     pictures++;
     work_sum += work;
+    hud_sum += hud_lines;
+    if (hud_lines > hud_max) hud_max = hud_lines;
     bobs_sum += count;
     if (work > work_max) work_max = work, work_max_frame = frame;
     if (work > BUDGET) work_over++;
@@ -218,6 +242,7 @@ int main(void) {
       for (short i = 0; i < SCENE_PHASES; i++) w[1 + i] = scene_phase[i];
       w[SCENE_PHASES + 1] = count;
       w[SCENE_PHASES + 2] = (uint16_t)(scene_front_blits - front_before);
+      w[SCENE_PHASES + 3] = hud_lines;
     }
 #endif
 
@@ -235,6 +260,9 @@ int main(void) {
 #else
       frame = LOOP_FIRST;
       rp = replay_at(LOOP_FIRST);
+#if !defined(NOHUD)
+      hud_replay_rewind();
+#endif
       continue;
 #endif
     }
@@ -254,16 +282,19 @@ int main(void) {
   WaitTOF();
   custom.cop1lc = (uint32_t)GfxBase->copinit;
   RethinkDisplay();
+#if !defined(NOHUD)
+  hud_cleanup();
+#endif
   scene_cleanup();
 
 #if defined(BENCH)
   FILE *out = fopen("work.txt", "w"); // before result.txt, which bench.sh waits for
   if (out) {
-    fprintf(out, "# frame lines: columns erase bobs front; bobs front_cells\n");
+    fprintf(out, "# frame lines: columns erase bobs front; bobs front_cells; hud\n");
     for (uint16_t i = 0; i < pictures; i++) {
       const uint16_t *w = work_log[i];
-      fprintf(out, "%u %u: %u %u %u %u; %u %u\n", (unsigned)(i * 2 + 1), (unsigned)w[0], (unsigned)w[1], (unsigned)w[2],
-              (unsigned)w[3], (unsigned)w[4], (unsigned)w[5], (unsigned)w[6]);
+      fprintf(out, "%u %u: %u %u %u %u; %u %u; %u\n", (unsigned)(i * 2 + 1), (unsigned)w[0], (unsigned)w[1], (unsigned)w[2],
+              (unsigned)w[3], (unsigned)w[4], (unsigned)w[5], (unsigned)w[6], (unsigned)w[7]);
     }
     fclose(out);
   }
@@ -279,6 +310,9 @@ int main(void) {
     fprintf(out, "chip_free_before %lu chip_free_running %lu display_chip %lu\n", chip_before, chip_left,
             scene_chip_bytes());
     fprintf(out, "front_blits %lu\n", scene_front_blits);
+#if !defined(NOHUD)
+    fprintf(out, "hud_sum %lu hud_max %u hud_cells %lu hud_chip %lu\n", hud_sum, (unsigned)hud_max, hud_drawn, hud_chip_bytes());
+#endif
     fprintf(out, "hist32");
     for (short i = 0; i < BUCKETS; i++) fprintf(out, " %u", (unsigned)work_hist[i]);
     fprintf(out, "\n");

@@ -34,11 +34,20 @@ twice per picture.
     picture stands for two game frames). The per-sprite work is 68000 assembly
     (`bobs.s`). `blit.c/.h` come from the eloquent-inmates engine. It runs with
     the system's interrupts off.
+  - `src/hud.c`, `hudcell.s`, `copper.c` — the HUD: a 256x32 strip of 8x8
+    character cells with 32 colours of its own, split from the playfield by the
+    copper and shown above it (`-DHUD_BOTTOM`: below it; `-DNOHUD`: not at all).
+    Its cells hold the arcade's text words and its colours are the arcade's
+    text colours, so the game's HUD code can write to it as it writes to its
+    text RAM. It is double-buffered and flipped with the playfield. The
+    prototype replays the arcade's HUD, recorded with the gameplay.
   - `tools/convert_stage.py`, `tools/convert_sprites.py` — build the Amiga
     assets from the ROMs and from a recording of real gameplay
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — check the
-    prototype in fs-uae against reference renders (`compare_live.py` matches
-    screenshots of the running program, to catch tearing), and time it
+    prototype in fs-uae against reference renders of the whole display,
+    playfield and HUD (`compare_frame.py` for a frozen frame; `compare_live.py`
+    matches screenshots of the running program, to catch tearing and a HUD that
+    is out of step with its picture), and time it
 
 ## Regenerating the data
 
@@ -70,9 +79,16 @@ split into tile columns, erase, bobs and front tiles, and its bob and front cell
 counts. `BENCH_DEFS=-DLOGIC=125 tools/bench.sh` adds stand-in game logic, and
 `BENCH_DEFS=-DNOBLIT` leaves only the CPU's share of the drawing.
 
-On the A500 with 1MB of chip RAM and 32 colours the drawing averages 138 lines a
+On the A500 with 1MB of chip RAM and 32 colours the drawing averages 153 lines a
 picture and the worst, in the boss's ring of flashes (recorded frames 767-785),
-is 509. With `-DLOGIC=125` nine of those boss pictures stay up three frames.
+is 545. With `-DLOGIC=125` nine of those boss pictures stay up three frames.
+
+The HUD strip is 14 of those 153 lines (and 36 of the 545): without it
+(`-DNOHUD`) the figures are 139 and 509. Drawing its cells is the small part,
+under 4 lines a picture on average and 37 at most, when the weapon bar changes
+(`hud_sum`, `hud_max`, and the last column of `work.txt`). The rest is its 32
+lines of five-bitplane display, which take bus cycles from the blitter and the
+CPU on every frame.
 
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

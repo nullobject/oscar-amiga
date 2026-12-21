@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Boot build/ in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise) and save the emulator's own framebuffer dump.
+# Boot build/ in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise) and save the emulator's own framebuffer dump
+# (the whole frame, overscan included: the display with its HUD strip is taller than fs-uae's cropped one).
 # Adapted from eloquent-inmates' tools/screenshot.sh (Hyprland key injection).
 # Only stops the fs-uae it started.
 # usage: [SHOTS=n] tools/screenshot.sh <out-without-ext> [wait_seconds]
@@ -28,13 +29,13 @@ for i in $(seq "$shots"); do
   hypr_dispatch "hl.dsp.send_shortcut{ mods = 0, key = 'F11', window = 'address:$addr' }" "sendshortcut , F11, address:$addr"
   sleep 1.7
 done
-n="$(ls "$shotdir"/*-crop-*.png 2>/dev/null | wc -l)"
+n="$(ls "$shotdir"/*-full-*.png 2>/dev/null | wc -l)"
 [ "$n" -ge 1 ] || { echo "FAILED - no screenshot in $shotdir" >&2; tail -5 "$shotdir/fsuae.log" >&2; exit 1; }
 if [ "$shots" = 1 ]; then
-  cp "$(ls -t "$shotdir"/*-crop-*.png | head -1)" "$out.png"
+  cp "$(ls -t "$shotdir"/*-full-*.png | head -1)" "$out.png"
   echo "captured $out.png"
 else
   i=1
-  for f in $(ls -tr "$shotdir"/*-crop-*.png); do cp "$f" "$out-$i.png"; i=$((i + 1)); done
+  for f in $(ls -tr "$shotdir"/*-full-*.png); do cp "$f" "$out-$i.png"; i=$((i + 1)); done
   echo "captured $n screenshots as $out-N.png"
 fi

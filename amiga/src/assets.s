@@ -1,4 +1,4 @@
-; Stage assets converted from the arcade ROMs by tools/convert_stage.py.
+; Assets converted from the arcade ROMs by tools/convert_stage.py and tools/convert_sprites.py.
         xdef    _stage_bank
         xdef    _stage_map
         xdef    _stage_pal
@@ -9,6 +9,8 @@
         xdef    _front_bank
         xdef    _bobs_tab
         xdef    _replay_data
+        xdef    _hud_font
+        xdef    _hud_replay
 
         section tiles,data_c
 _stage_bank:
@@ -27,6 +29,10 @@ _bobs_tab:
         incbin  "build/bobs.tab"
 _replay_data:
         incbin  "build/replay.bin"
+_hud_font:
+        incbin  "build/hud.font"
+_hud_replay:
+        incbin  "build/hudplay.bin"
 
         section bobs,data_c
 _bobs_bank:

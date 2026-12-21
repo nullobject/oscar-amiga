@@ -12,11 +12,14 @@ box of their pixels. Bobs are unique by image after remapping to the Amiga palet
   replay.bin   per frame: uint16 cam_x, cam_y, count, then count x (int16 world_x, world_y, uint16 bob)
   replay.h     counts;  ref_frame_<n>.png  reference composites for chosen frames;
   refs/fNNNN.png  the same for every odd frame
+  and the HUD's font, recording and references (see hudconv.py)
 """
 import sys, os, struct, json, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
 from oscar_emu import Oscar, W_RGB
+sys.path.insert(0, HERE)
+from hudconv import HudRecorder
 from PIL import Image
 import numpy as np
 
@@ -36,12 +39,14 @@ def nearest(c12):
     return near_cache[c12]
 
 m = Oscar(romdir); m.restore(open(state, 'rb').read()); m.dsw1 = 0xBF
+hud = HudRecorder(m, dac)
 bobs = []; bob_index = {}
 frames = []
 for i in range(SKIP + nframes):
     m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
     m.run_frame()
     if i < SKIP: continue
+    hud.frame()
     sx = (m.scroll[0] << 8) | m.scroll[1]; sy = (m.scroll[2] << 8) | m.scroll[3]
     pal = np.frombuffer(bytes(m.ram[0x3800:0x3A00]), '>u2').astype(np.int32) & 0xFFF
     spr = np.frombuffer(m.sprbuf, '>u2')
@@ -131,6 +136,7 @@ for cx, cy, items in frames:
 open(os.path.join(outdir, 'bobs.bank'), 'wb').write(bank)
 open(os.path.join(outdir, 'bobs.tab'), 'wb').write(tab)
 open(os.path.join(outdir, 'replay.bin'), 'wb').write(rep)
+hud.write(outdir)
 open(os.path.join(outdir, 'replay.h'), 'w').write('#define NUM_BOBS %d\n#define REPLAY_FRAMES %d\n' % (len(bobs), len(frames)))
 
 cells = [sum(bobs[b].size // 256 for _, _, b in it) for _, _, it in frames]

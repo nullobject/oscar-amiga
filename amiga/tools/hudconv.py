@@ -1,6 +1,7 @@
 """The arcade's text layer as the Amiga HUD strip: font, recording and reference renders.
 
-Used by convert_sprites.py, which runs the recording.
+Used by convert_sprites.py, which runs the recording. The font is the same for
+every stage; each stage has its own recording.
 
 The arcade draws its HUD as 8x8 characters over the playfield: two rows at the top
 (score, lives, time, energy) and three at the bottom (the weapon bar, the icons
@@ -71,7 +72,8 @@ class HudRecorder:
             img[r * 8:r * 8 + 8, c * 8:c * 8 + 8] = np.where(t != 0, (int(w) >> 14) * 8 + t, 0)
         return rgb[img]
 
-    def write(self, outdir):
+    def write(self, outdir, shared, first):
+        """The recording goes to `outdir`; the font and the reference strips, numbered from `first`, to `shared`."""
         font = bytearray()
         for t in self.chars:
             for y in range(8):
@@ -79,7 +81,7 @@ class HudRecorder:
                     font.append(sum(((int(t[y, x]) >> p) & 1) << (7 - x) for x in range(8)))
             for y in range(8):
                 font.append(sum((1 if t[y, x] else 0) << (7 - x) for x in range(8)))
-        open(os.path.join(outdir, 'hud.font'), 'wb').write(font)
+        open(os.path.join(shared, 'hud.font'), 'wb').write(font)
         play = bytearray()
         pc, pp = np.zeros(COLS * ROWS, np.uint16), np.zeros(32, np.uint16)
         most = 0
@@ -91,11 +93,11 @@ class HudRecorder:
             for i in dp: play += struct.pack('>HH', int(i), int(cols[i]))
             pc, pp = cells, cols
         open(os.path.join(outdir, 'hudplay.bin'), 'wb').write(play)
-        open(os.path.join(outdir, 'hudfont.h'), 'w').write('#define HUD_CHARS %d\n' % self.nchars)
-        open(os.path.join(outdir, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % self.nchars)
-        os.makedirs(os.path.join(outdir, 'hudrefs'), exist_ok=True)
+        open(os.path.join(shared, 'hudfont.h'), 'w').write('#define HUD_CHARS %d\n' % self.nchars)
+        open(os.path.join(shared, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % self.nchars)
+        os.makedirs(os.path.join(shared, 'hudrefs'), exist_ok=True)
         for n in range(1, len(self.states), 2):
-            Image.fromarray(self.render(n)).save(os.path.join(outdir, 'hudrefs', 'f%04d.png' % n))
+            Image.fromarray(self.render(n)).save(os.path.join(shared, 'hudrefs', 'f%04d.png' % (first + n)))
         used = len({int(w) for cells, _ in self.states for w in cells if w})
         ncol = len({int(c) for _, cols in self.states for c in cols})
         print('HUD: %d characters (font %d bytes), %d distinct cell words and %d colours in the recording, '

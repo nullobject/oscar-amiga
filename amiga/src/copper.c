@@ -28,17 +28,22 @@ static void wait(uint16_t line) {
 }
 
 /* A region's pointers, modulos, scroll and colours (not its BPLCON0). */
-static uint16_t *region(uint16_t modulo, const uint16_t *palette) {
+static uint16_t *region(uint16_t modulo) {
   uint16_t *r = c;
   move(0x102, 0);
   move(0x108, modulo);
   move(0x10a, modulo);
   for (short i = 0; i < REGION_PLANES * 2; i++) move((uint16_t)(0x0e0 + i * 2), 0);
-  for (short i = 0; i < 32; i++) move((uint16_t)(0x180 + i * 2), palette ? palette[i] : 0);
+  for (short i = 0; i < 32; i++) move((uint16_t)(0x180 + i * 2), 0);
   return r;
 }
 
-void copper_init(const uint16_t *palette) {
+void copper_palette(const uint16_t *palette) {
+  uint16_t *p = cop_playfield + REGION_COLOR;
+  for (short i = 0; i < 32; i++, p += 2) *p = palette[i];
+}
+
+void copper_init(void) {
   c = list;
   past_255 = false;
   move(0x08e, (uint16_t)((DISPLAY_TOP << 8) | DIW_LEFT));
@@ -49,25 +54,25 @@ void copper_init(const uint16_t *palette) {
   const uint16_t playfield_modulo = SCENE_LINE_BYTES - FETCH_BYTES; // interleaved line minus the fetch
   const uint16_t playfield_con0 = (NB_BPP << 12) | 0x0200;
 #if defined(NOHUD)
-  cop_playfield = region(playfield_modulo, palette);
+  cop_playfield = region(playfield_modulo);
   move(0x100, playfield_con0);
 #else
   const uint16_t hud_modulo = HUD_LINE_BYTES - FETCH_BYTES;
   const uint16_t hud_con0 = (HUD_BPP << 12) | 0x0200;
 #if defined(HUD_BOTTOM)
-  cop_playfield = region(playfield_modulo, palette);
+  cop_playfield = region(playfield_modulo);
   move(0x100, playfield_con0);
   wait(PLAYFIELD_TOP + SCREEN_HEIGHT);
   move(0x100, 0x0200); // no planes: the fetch of this line has not started yet
-  cop_hud = region(hud_modulo, 0);
+  cop_hud = region(hud_modulo);
   wait(HUD_TOP);
   move(0x100, hud_con0);
 #else
-  cop_hud = region(hud_modulo, 0);
+  cop_hud = region(hud_modulo);
   move(0x100, hud_con0);
   wait(HUD_TOP + HUD_LINES);
   move(0x100, 0x0200);
-  cop_playfield = region(playfield_modulo, palette);
+  cop_playfield = region(playfield_modulo);
   wait(PLAYFIELD_TOP);
   move(0x100, playfield_con0);
 #endif

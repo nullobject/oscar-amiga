@@ -11,8 +11,8 @@
 #define TILE_SIZE 16
 
 // NB_BPP, the playfield's bitplane count (4 = 16 colours, 5 = 32), comes from the
-// converted stage: the tile and bob data are stored in that many planes.
-#include "stage.h"
+// converted stages: the tile and bob data are stored in that many planes.
+#include "config.h"
 
 void wait_line(uint16_t pos);
 /** A clock in raster lines, advanced by sampling the beam: call it at least once

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the BENCH variant, run it once in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise), print build/result.txt.
+# Build the BENCH variant, play the whole replay once in fs-uae (A500 with 1MB chip RAM unless FSUAE_ARGS says otherwise), print build/result.txt.
 # build/work.txt then has every picture's drawing time. BENCH_DEFS adds to the build's DEFS (e.g. -DLOGIC=125).
 # Only stops the fs-uae it started.   usage: tools/bench.sh [timeout_seconds]
 set -euo pipefail

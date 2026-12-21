@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Record real gameplay from the arcade code and convert its sprites into Amiga bobs.
 
-usage: convert_sprites.py <romdir> <play.state> <nframes> <outdir> [skip]   (needs <outdir>/stage.pal, ref_map.png, ref_front.png)
+usage: convert_sprites.py <romdir> <run.state> <nframes> <outdir> [skip=0] [first=0] [input=play|none]
+       (needs <outdir>/stage.pal, stage.json, ref_map.png, ref_front.png)
+
+Records <nframes> frames (an even number) after the first <skip>, played by the
+autopilot (input=play) or left alone (input=none: the attract mode plays itself).
+<outdir> is the stage's own folder. The demo plays the stages' recordings one after
+the other, so the reference pictures are numbered from <first>, this recording's
+first frame in the whole replay, and go to the folder above <outdir>.
 
 Each arcade sprite entry (w x h cells of 16x16) becomes one bob (two entries side by side
 are joined), split into pieces at most 32px wide; pieces with no pixels are dropped and the rest are trimmed to the bounding
@@ -10,8 +17,8 @@ box of their pixels. Bobs are unique by image after remapping to the Amiga palet
   bobs.bank    chip data: per bob, image then mask; planes interleaved, w words per plane row
   bobs.tab     per bob: uint16 w_words, uint16 h_px, uint32 offset into bobs.bank
   replay.bin   per frame: uint16 cam_x, cam_y, count, then count x (int16 world_x, world_y, uint16 bob)
-  replay.h     counts;  ref_frame_<n>.png  reference composites for chosen frames;
-  refs/fNNNN.png  the same for every odd frame
+  replay.json  counts;  ref_frame_<n>.png  reference composites for chosen frames;
+  ../refs/fNNNN.png  the same for every odd frame
   and the HUD's font, recording and references (see hudconv.py)
 """
 import sys, os, struct, json, re
@@ -24,9 +31,13 @@ from PIL import Image
 import numpy as np
 
 romdir, state, nframes, outdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-BPP = int(re.search(r'NB_BPP (\d+)', open(os.path.join(outdir, 'stage.h')).read()).group(1))
+shared = os.path.join(outdir, '..')
+BPP = json.load(open(os.path.join(outdir, 'stage.json')))['bpp']
 NCOL = 1 << BPP
 SKIP = int(sys.argv[5]) if len(sys.argv) > 5 else 0   # frames to run before recording starts
+FIRST = int(sys.argv[6]) if len(sys.argv) > 6 else 0  # the recording's first frame in the whole replay
+INPUT = sys.argv[7] if len(sys.argv) > 7 else 'play'
+assert nframes % 2 == 0 and FIRST % 2 == 0, 'a picture is two recorded frames'
 amiga = struct.unpack('>32H', open(os.path.join(outdir, 'stage.pal'), 'rb').read())
 amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga[:NCOL]], np.float32)
 wts = np.array([0.30, 0.59, 0.11], np.float32)
@@ -43,7 +54,7 @@ hud = HudRecorder(m, dac)
 bobs = []; bob_index = {}
 frames = []
 for i in range(SKIP + nframes):
-    m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
+    if INPUT == 'play': m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
     m.run_frame()
     if i < SKIP: continue
     hud.frame()
@@ -136,8 +147,7 @@ for cx, cy, items in frames:
 open(os.path.join(outdir, 'bobs.bank'), 'wb').write(bank)
 open(os.path.join(outdir, 'bobs.tab'), 'wb').write(tab)
 open(os.path.join(outdir, 'replay.bin'), 'wb').write(rep)
-hud.write(outdir)
-open(os.path.join(outdir, 'replay.h'), 'w').write('#define NUM_BOBS %d\n#define REPLAY_FRAMES %d\n' % (len(bobs), len(frames)))
+hud.write(outdir, shared, FIRST)
 
 cells = [sum(bobs[b].size // 256 for _, _, b in it) for _, _, it in frames]
 cnt = [len(it) for _, _, it in frames]
@@ -148,10 +158,11 @@ print('bobs/frame avg %.1f max %d; 16x16 cells/frame avg %.1f p95 %d max %d (fra
 print('camera x %d..%d y %d..%d' % (min(f[0] for f in frames), max(f[0] for f in frames), min(f[1] for f in frames), max(f[1] for f in frames)))
 ref_map = np.array(Image.open(os.path.join(outdir, 'ref_map.png')).convert('RGB'))
 ref_front = np.array(Image.open(os.path.join(outdir, 'ref_front.png'))) > 0   # tile pixels drawn over sprites
+MAP_H, MAP_W = ref_map.shape[:2]
 rgb8 = amiga_rgb.astype(np.uint8)
 def composite(n):
     cx, cy, items = frames[n]
-    canvas = np.zeros((512 + 256, 2048 + 256, 3), np.uint8); canvas[:512, :2048] = ref_map
+    canvas = np.zeros((MAP_H + 256, MAP_W + 256, 3), np.uint8); canvas[:MAP_H, :MAP_W] = ref_map
     for wx, wy, bid in items:
         b = bobs[bid]; hh, ww = b.shape
         y0, x0 = max(wy, 0), max(wx, 0)
@@ -159,16 +170,17 @@ def composite(n):
         view = canvas[y0:y0 + part.shape[0], x0:x0 + part.shape[1]]
         part = part[:view.shape[0], :view.shape[1]]
         view[part > 0] = rgb8[part[part > 0]]
-    canvas[:512, :2048][ref_front] = ref_map[ref_front]
+    canvas[:MAP_H, :MAP_W][ref_front] = ref_map[ref_front]
     return canvas[cy:cy + 240, cx:cx + 256]
 # The 25 fps display shows every second recorded frame (the odd ones); all of
 # them are written to refs/ so a live screenshot can be matched to one.
-os.makedirs(os.path.join(outdir, 'refs'), exist_ok=True)
+os.makedirs(os.path.join(shared, 'refs'), exist_ok=True)
 for n in range(1, len(frames), 2):
-    Image.fromarray(composite(n)).save(os.path.join(outdir, 'refs', 'f%04d.png' % n))
+    Image.fromarray(composite(n)).save(os.path.join(shared, 'refs', 'f%04d.png' % (FIRST + n)))
 picks = sorted(set([busiest | 1, (len(frames) // 3) | 1, (len(frames) - 1) | 1]))
 for n in picks:
     cx, cy, items = frames[n]
-    Image.fromarray(composite(n)).save(os.path.join(outdir, 'ref_frame_%d.png' % n))
-    print('reference frame %d: camera (%d,%d), %d bobs, %d cells' % (n, cx, cy, len(items), cells[n]))
-json.dump(dict(picks=picks, cams=[frames[n][:2] for n in picks], cells=cells), open(os.path.join(outdir, 'replay.json'), 'w'))
+    Image.fromarray(composite(n)).save(os.path.join(outdir, 'ref_frame_%d.png' % (FIRST + n)))
+    print('reference frame %d: camera (%d,%d), %d bobs, %d cells' % (FIRST + n, cx, cy, len(items), cells[n]))
+json.dump(dict(first=FIRST, frames=len(frames), bobs=len(bobs), picks=[FIRST + n for n in picks], cams=[frames[n][:2] for n in picks], cells=cells),
+          open(os.path.join(outdir, 'replay.json'), 'w'))

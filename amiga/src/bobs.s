@@ -12,15 +12,13 @@
 ; a blit is worked out while the blit before it runs, and when all that is left
 ; is to wait, the wait gives the blitter priority (see BLITWAIT).
 
-        include "build/stage.inc"
+        include "build/config.inc"
 
 BUF_WORDS       equ     19
 BUF_STRIDE      equ     BUF_WORDS*2
-BUF_LINES       equ     LEVEL_H*16
 TILE_ROWS       equ     16*NB_BPP
-FRONT_ROWB      equ     ((LEVEL_W+15)/16)*2     ; bytes in a row of front_any / front_solid
+FRONT_ROWB      equ     16                      ; bytes in a row of front_any / front_solid
 TILE_BYTES      equ     TILE_ROWS*2
-TILE_STEP       equ     16*NB_BPP*BUF_STRIDE    ; one tile down in a buffer
 
 ; rect record
 RC_Y            equ     0       ; buffer line
@@ -78,11 +76,7 @@ BLITWAIT        macro
 
 ; Multiply a tile row by FRONT_ROWB.
 ROWOFS          macro
-                if      FRONT_ROWB=16
                 lsl.w   #4,\1
-                else
-                mulu.w  #FRONT_ROWB,\1
-                endc
                 endm
 
 ; Start a blit of the given size (dropped when profiling).
@@ -95,42 +89,90 @@ BLITGO          macro
         xdef    _bobs_draw
         xdef    _bobs_erase
         xdef    _front_draw
-        xdef    _column_tiles
-        xdef    _columns_copy
+        xdef    _tiles_run
+        xdef    _buf_copy
         xdef    _blits_finish
 
-        xref    _bd_base
-        xref    _bd_org_x
-        xref    _bd_lo
-        xref    _bd_rect
-        xref    _bd_rect_end
-        xref    _bd_rect_first
-        xref    _bob_info
-        xref    _line_off
         xref    _scene_dropped
-        xref    _front_next
-        xref    _front_end
         xref    _front_row
         xref    _front_any
         xref    _front_solid
         xref    _front_ones
         xref    _front_ptrs
 
+; The variables the routines share with scene.c (which describes them), in
+; front of the table of buffer line offsets: bobs_draw and scan_rect keep the
+; table's address in a4 and reach them all from it.
+BUF_LINES       equ     32*16
+
+        xdef    _bd_base
+        xdef    _bd_org_x
+        xdef    _bd_lo
+        xdef    _bd_win_y
+        xdef    _bd_win_lines
+        xdef    _bd_top
+        xdef    _bd_row0
+        xdef    _bd_rect
+        xdef    _bd_rect_end
+        xdef    _bd_rect_first
+        xdef    _bob_info
+        xdef    _front_next
+        xdef    _front_end
+        xdef    _front_last_col
+        xdef    _front_row_bytes
+        xdef    _line_off
+
+        section vars,bss
+_bd_base:       ds.l    1
+_bd_rect:       ds.l    1
+_bd_rect_end:   ds.l    1
+_bd_rect_first: ds.l    1
+_bob_info:      ds.l    1
+_front_next:    ds.l    1
+_front_end:     ds.l    1
+_front_row_bytes: ds.l  1
+_bd_org_x:      ds.w    1
+_bd_lo:         ds.w    1
+_bd_win_y:      ds.w    1
+_bd_win_lines:  ds.w    1
+_bd_top:        ds.w    1
+_bd_row0:       ds.w    1
+_front_last_col: ds.w   1
+                ds.w    1
+_line_off:      ds.l    BUF_LINES
+
+V_BD_BASE          equ     _bd_base-_line_off
+V_BD_ORG_X         equ     _bd_org_x-_line_off
+V_BD_LO            equ     _bd_lo-_line_off
+V_BD_WIN_Y         equ     _bd_win_y-_line_off
+V_BD_WIN_LINES     equ     _bd_win_lines-_line_off
+V_BD_TOP           equ     _bd_top-_line_off
+V_BD_ROW0          equ     _bd_row0-_line_off
+V_BD_RECT          equ     _bd_rect-_line_off
+V_BD_RECT_END      equ     _bd_rect_end-_line_off
+V_BD_RECT_FIRST    equ     _bd_rect_first-_line_off
+V_BOB_INFO         equ     _bob_info-_line_off
+V_FRONT_NEXT       equ     _front_next-_line_off
+V_FRONT_END        equ     _front_end-_line_off
+V_FRONT_LAST_COL   equ     _front_last_col-_line_off
+V_FRONT_ROW_BYTES  equ     _front_row_bytes-_line_off
+
         section code,code
 
 ;------------------------------------------------------------------------------
 ; void bobs_draw(a0 = records, d0.w = count)
 ; A record is world x.w, world y.w, bob id.w. Each bob is one cookie-cut blit
-; into the back buffer, clipped to the window and to the solid front tiles that
+; into the back buffer, clipped to the window (its 19 columns and its lines: a
+; bob never reaches the ring's other copy of a row) and to the solid front tiles that
 ; hide it (scan_rect, which also lists the front cells to redraw); its rect goes
 ; on the erase list at bd_rect.
 _bobs_draw:
         movem.l d2-d7/a2-a6,-(sp)
         lea     $dff000,a5
         lea     _line_off,a4
-        lea     _bob_info,a3
-        move.l  _bd_rect,a2
-        move.l  _bd_base,a6
+        move.l  V_BOB_INFO(a4),a3
+        move.l  V_BD_RECT(a4),a2
+        move.l  V_BD_BASE(a4),a6
         subq.w  #1,d0
         bmi     .done
         move.w  d0,-(sp)                ; bobs left - 1
@@ -140,7 +182,7 @@ _bobs_draw:
 .bob:   move.w  (a0)+,d0                ; world x
         move.w  (a0)+,d1                ; world y
         move.w  (a0)+,d2                ; bob id
-        sub.w   _bd_org_x,d0            ; x within the window
+        sub.w   V_BD_ORG_X(a4),d0            ; x within the window
         bmi     .next
         move.w  d0,d3
         and.w   #15,d3                  ; d3 = shift
@@ -162,23 +204,24 @@ _bobs_draw:
 .fit:
         move.w  BI_H(a1),d6             ; d6 = rows
         moveq   #0,d2                   ; d2 = bytes of source skipped
-        tst.w   d1
+        sub.w   V_BD_WIN_Y(a4),d1            ; d1 = line within the window
         bpl.s   .ytop
-        move.w  d1,d2                   ; rare: starts above the buffer
+        move.w  d1,d2                   ; starts above the window
         neg.w   d2
         mulu.w  BI_ROWBYTES(a1),d2
         add.w   d1,d6
         moveq   #0,d1
-.ytop:  move.w  #BUF_LINES,d7
+.ytop:  move.w  V_BD_WIN_LINES(a4),d7
         sub.w   d1,d7
         cmp.w   d7,d6
         ble.s   .ybot
         move.w  d7,d6                   ; clipped at the bottom
 .ybot:  tst.w   d6
         ble     .next
-        cmp.l   _bd_rect_end,a2
+        cmp.l   V_BD_RECT_END(a4),a2
         bhs     .drop
 
+        add.w   V_BD_TOP(a4),d1              ; the window's first line in the buffer
         move.w  d1,RC_Y(a2)
         move.w  d6,RC_H(a2)
         move.w  d0,RC_WORD(a2)
@@ -186,7 +229,7 @@ _bobs_draw:
         movem.l d2-d5/a1,-(sp)
         bsr     scan_rect               ; may shorten the rect, or find it hidden
         movem.l (sp)+,d2-d5/a1
-        lea     _bob_info,a3
+        move.l  V_BOB_INFO(a4),a3
         lea     $dff000,a5
         tst.w   d7
         bmi     .next                   ; wholly behind solid tiles: nothing to draw
@@ -249,7 +292,7 @@ _bobs_draw:
         ; (usually a neighbour: the arcade lists an object's sprites together)
         ; touch, and fit a bounding box that is no more to copy than the two
         ; apart, the box replaces them: overlapping bobs are erased once, not each.
-        cmp.l   _bd_rect_first,a2
+        cmp.l   V_BD_RECT_FIRST(a4),a2
         beq     .keep
         lea     -RC_SIZEOF(a2),a1       ; a1 = the rect before
         move.w  RC_Y(a2),d2
@@ -308,7 +351,7 @@ _bobs_draw:
 .next:  subq.w  #1,(sp)
         bcc     .bob
         addq.l  #2,sp
-.done:  move.l  a2,_bd_rect
+.done:  move.l  a2,V_BD_RECT(a4)
         movem.l (sp)+,d2-d7/a2-a6
         rts
 
@@ -367,6 +410,7 @@ _bobs_erase:
 ; Returns d7.w: lines taken off the top of the rect, or negative if nothing of
 ; it is left. Trashes d0-d6/a1/a3/a5.
 ;
+; The rect is in buffer lines; buffer tile row 0 is map row bd_row0.
 ; Looks at the map cells under a bob's rect, in front_map: 0 for a cell with no
 ; tile pixels in front of the sprites, else its front id, with bit 15 set if the
 ; whole tile is in front ("solid"). front_any and front_solid hold the same two
@@ -385,23 +429,23 @@ scan_masks: dc.w    $8000,$c000,$e000,$f000,$f800,$fc00,$fe00,$ff00
 scan_rect:
         move.w  RC_WORD(a2),d2
         move.w  RC_WORDS(a2),d3
-        add.w   _bd_lo,d2               ; d2 = first map column
+        add.w   V_BD_LO(a4),d2               ; d2 = first map column
         add.w   d2,d3
         subq.w  #1,d3                   ; d3 = last map column
         move.w  RC_Y(a2),d0
         move.w  d0,d1
         add.w   RC_H(a2),d1
         subq.w  #1,d1
-        lsr.w   #4,d0                   ; d0 = first tile row
+        lsr.w   #4,d0                   ; d0 = first tile row (in the buffer)
         lsr.w   #4,d1                   ; d1 = last tile row
         moveq   #0,d6                   ; d6 = set if the rect reaches off the map
         tst.w   d2
         bpl.s   .c0
         moveq   #0,d2
         moveq   #1,d6
-.c0:    cmp.w   #LEVEL_W-1,d3
+.c0:    cmp.w   V_FRONT_LAST_COL(a4),d3
         ble.s   .c1
-        move.w  #LEVEL_W-1,d3
+        move.w  V_FRONT_LAST_COL(a4),d3
         moveq   #1,d6
 .c1:    moveq   #0,d7
         sub.w   d2,d3                   ; d3 = columns - 1
@@ -424,6 +468,7 @@ scan_rect:
         add.w   d4,d4
         swap    d6                      ; (keep the off-the-map flag)
         move.w  d0,d6
+        add.w   V_BD_ROW0(a4),d6             ; the map row
         ROWOFS  d6
         add.w   d6,d4                   ; d4 = the first row's offset in the bit rows
 
@@ -489,16 +534,17 @@ scan_rect:
 .mark2: move.w  d7,-(sp)                ; a5 = the first row's bits in front_any
         sub.w   d0,d1                   ; d1 = rows - 1
         move.w  d2,d7
-        sub.w   _bd_lo,d7
+        sub.w   V_BD_LO(a4),d7
         add.w   d7,d7                   ; d7 = first window word * 2
         move.w  d0,d4
+        add.w   V_BD_ROW0(a4),d4             ; the map row
         add.w   d4,d4
         add.w   d4,d4
         lea     _front_row,a3
         add.w   d2,d2
         ext.l   d2
         add.l   (a3,d4.w),d2            ; d2 = the first row's first cell in front_map
-        move.l  _front_next,a1
+        move.l  V_FRONT_NEXT(a4),a1
 
 .row:   move.l  (a5),d4
         and.l   d5,d4
@@ -511,7 +557,7 @@ scan_rect:
 
         btst    #14,d4                  ; a front cell: d6 cells follow it
         bne.s   .skip                   ; solid, and listed already
-        cmp.l   _front_end,a1
+        cmp.l   V_FRONT_END(a4),a1
         bhs.s   .skip
         move.l  d5,-(sp)
         move.w  d3,d5
@@ -538,11 +584,11 @@ scan_rect:
         move.l  (sp)+,d5
 .skip:  dbra    d6,.cell
 
-.rowend: add.l  #LEVEL_W*2,d2
+.rowend: add.l  V_FRONT_ROW_BYTES(a4),d2
         lea     FRONT_ROWB(a5),a5
         addq.w  #1,d0
         dbra    d1,.row
-        move.l  a1,_front_next
+        move.l  a1,V_FRONT_NEXT(a4)
         move.w  (sp)+,d7
 .out:   rts
 
@@ -559,7 +605,7 @@ scan_rect:
 _front_draw:
         movem.l a2-a3/a5,-(sp)
         lea     $dff000,a5
-        lea     _front_ptrs,a2
+        move.l  _front_ptrs,a2
         cmp.l   a1,a0
         bhs     .done
         BLITWAIT
@@ -598,27 +644,31 @@ _front_draw:
         rts
 
 ;------------------------------------------------------------------------------
-; void column_tiles(a0 = the column's first map cell, a1 = its word in line 0
-;                   of a buffer, a2 = stage_bank)
-; Blits one map column, all LEVEL_H tiles of it, into a buffer.
-_column_tiles:
-        movem.l d2/a5,-(sp)
+; void tiles_run(a0 = first map cell, a1 = its place in a buffer, a2 = tile bank,
+;                d0.w = tiles, d1.l = bytes from one cell to the next,
+;                d2.l = bytes from one place to the next)
+; Blits a run of map tiles into a buffer: part of a column (the steps are a map
+; row and a tile's height) or of a row (a cell and a word).
+_tiles_run:
+        movem.l d2-d4/a5,-(sp)
         lea     $dff000,a5
+        move.w  d0,d3
+        subq.w  #1,d3
+        bmi     .done
         BLITWAIT
         move.w  #$09f0,BLTCON0(a5)      ; D = A
         clr.w   BLTCON1(a5)
         move.l  #$ffffffff,BLTAFWM(a5)
         clr.w   BLTAMOD(a5)
         move.w  #BUF_STRIDE-2,BLTDMOD(a5)
-        moveq   #LEVEL_H-1,d2
 .tile:  moveq   #0,d0
         move.w  (a0),d0
         lsl.l   #5,d0                   ; tile * TILE_BYTES (32 a plane)
         if      NB_BPP=5
-        move.l  d0,d1
+        move.l  d0,d4
         add.l   d0,d0
         add.l   d0,d0
-        add.l   d1,d0
+        add.l   d4,d0
         else
         lsl.l   #2,d0
         endc
@@ -627,45 +677,43 @@ _column_tiles:
         move.l  d0,BLTAPT(a5)
         move.l  a1,BLTDPT(a5)
         BLITGO  #(TILE_ROWS<<6)|1
-        lea     LEVEL_W*2(a0),a0
-        lea     TILE_STEP(a1),a1
-        dbra    d2,.tile
-        movem.l (sp)+,d2/a5
+        add.l   d1,a0
+        add.l   d2,a1
+        dbra    d3,.tile
+.done:  movem.l (sp)+,d2-d4/a5
         rts
 
 ;------------------------------------------------------------------------------
-; void columns_copy(a0 = source, a1 = destination, d0.w = words)
-; Copies that many adjacent columns, every line of them, from one buffer to
-; another: a display buffer takes its new tile columns from the bob-free one,
-; in a few big blits where drawing them took one per tile.
-COPY_ROWS       equ     BUF_LINES*NB_BPP        ; plane rows in a column
-COPY_FULL       equ     COPY_ROWS/1024          ; blits of 1024 rows, the most one can do
-COPY_REST       equ     COPY_ROWS-COPY_FULL*1024
-_columns_copy:
+; void buf_copy(a0 = source, a1 = destination, d0.w = words, d1.w = plane rows)
+; Copies a block that many words wide from one place in a buffer to the same
+; columns of another place, or of another buffer: new tiles go from the
+; bob-free buffer to a display buffer, and from a row to its second copy, in a
+; few big blits where drawing them took one per tile.
+_buf_copy:
         movem.l d2/a5,-(sp)
         lea     $dff000,a5
-        moveq   #BUF_STRIDE,d1
-        sub.w   d0,d1
-        sub.w   d0,d1                   ; d1 = modulo
+        moveq   #BUF_STRIDE,d2
+        sub.w   d0,d2
+        sub.w   d0,d2                   ; d2 = modulo
         BLITWAIT
         move.w  #$09f0,BLTCON0(a5)      ; D = A
         clr.w   BLTCON1(a5)
         move.l  #$ffffffff,BLTAFWM(a5)
-        move.w  d1,BLTAMOD(a5)
-        move.w  d1,BLTDMOD(a5)
+        move.w  d2,BLTAMOD(a5)
+        move.w  d2,BLTDMOD(a5)
         move.l  a0,BLTAPT(a5)           ; the pointers run on from blit to blit
         move.l  a1,BLTDPT(a5)
-        if      COPY_FULL>0
-        moveq   #COPY_FULL-1,d2
-.full:  BLITWAIT
-        BLITGO  d0                      ; (a height of 0 is 1024 rows)
-        dbra    d2,.full
-        endc
-        if      COPY_REST>0
-        or.w    #COPY_REST<<6,d0
+.more:  cmp.w   #1024,d1                ; a blit does 1024 rows at most
+        bls.s   .last
         BLITWAIT
-        BLITGO  d0
-        endc
+        BLITGO  d0                      ; (a height of 0 is 1024 rows)
+        sub.w   #1024,d1
+        bra.s   .more
+.last:  and.w   #1023,d1
+        lsl.w   #6,d1
+        or.w    d0,d1
+        BLITWAIT
+        BLITGO  d1
         movem.l (sp)+,d2/a5
         rts
 

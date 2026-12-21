@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Convert an Oscar stage (from the arcade ROMs) into Amiga OCS prototype assets.
 
-usage: convert_stage.py <romdir> <stagepal.pkl> <play.state> <stage> <outdir> [colours=32]
+usage: convert_stage.py <romdir> <stagepal.pkl> <run.state> <stage> <outdir> [colours=32] [frames=1700] [input=play|none]
+
+<run.state> is where the run that the palette is taken from starts: `frames` frames of
+it are sampled, played by the autopilot (input=play) or left alone (input=none, for
+the attract mode, which plays itself). <outdir> is the stage's own folder.
 
 Outputs (all big-endian):
   stage.pal   32 x uint16 Amiga colours (index 0 reserved black for the border and bob
@@ -10,9 +14,9 @@ Outputs (all big-endian):
   stage.front LEVEL_W x LEVEL_H uint16 front ids (0 = nothing drawn over sprites)
   front.tab   per front id: uint16 tile id;  front.bank  per front id: its mask, as a tile
   stage.bank  tiles, 4 or 5 planes interleaved, one word per plane row
-  stage.inc   asm equates;  ref_map.png  the map rendered with the Amiga palette
+  stage.json  the counts;  ref_map.png  the map rendered with the Amiga palette
 """
-import sys, os, pickle, struct
+import sys, os, pickle, struct, json
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
 from oscar_emu import Oscar, W_RGB
@@ -21,6 +25,8 @@ import numpy as np
 
 romdir, palpkl, state, stage, outdir = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 NCOL = int(sys.argv[6]) if len(sys.argv) > 6 else 32
+NFRAMES = int(sys.argv[7]) if len(sys.argv) > 7 else 1700
+INPUT = sys.argv[8] if len(sys.argv) > 8 else 'play'
 BPP = {16: 4, 32: 5}[NCOL]
 HUD_TOP, HUD_BOTTOM = 24, 208   # playfield rows; the HUD strips would get their own copper palette
 m = Oscar(romdir)
@@ -31,8 +37,8 @@ def dac(v):  # arcade 4-bit channel -> 0..255 through the RM-C3 resistor weights
 # 1. palette: quantise real gameplay frames (background + sprites + HUD share the 32 colours)
 m.restore(open(state, 'rb').read()); m.dsw1 = 0xBF
 frames = []
-for i in range(1700):
-    m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
+for i in range(NFRAMES):
+    if INPUT == 'play': m.in0 = 0xFF ^ (0x08 | (0x10 if i % 6 < 3 else 0) | (0x20 if i % 70 < 12 else 0))
     m.run_frame()
     if i % 34 == 33: frames.append(m.frame_rgb()[0][HUD_TOP:HUD_BOTTOM])
 big = Image.fromarray(np.concatenate(frames, axis=0), 'RGB')
@@ -118,8 +124,7 @@ print('front tiles: %d of %d map cells flagged, %d with pixels in front, %d dist
 open(os.path.join(outdir, 'stage.pal'), 'wb').write(struct.pack('>32H', *amiga))
 open(os.path.join(outdir, 'stage.map'), 'wb').write(ids.astype('>u2').tobytes())
 open(os.path.join(outdir, 'stage.bank'), 'wb').write(bank)
-open(os.path.join(outdir, 'stage.inc'), 'w').write('LEVEL_W equ %d\nLEVEL_H equ %d\nNUM_TILES equ %d\nNB_BPP equ %d\nNUM_FRONT equ %d\n' % (W, H, len(tiles), BPP, len(fronts)))
-open(os.path.join(outdir, 'stage.h'), 'w').write('#define LEVEL_W %d\n#define LEVEL_H %d\n#define NUM_TILES %d\n#define NB_BPP %d\n#define NUM_FRONT %d\n' % (W, H, len(tiles), BPP, len(fronts)))
+json.dump(dict(stage=stage, w=W, h=H, tiles=len(tiles), bpp=BPP, fronts=len(fronts)), open(os.path.join(outdir, 'stage.json'), 'w'))
 ref = np.zeros((H * 16, W * 16), np.uint8)
 for r in range(H):
     for c in range(W): ref[r * 16:r * 16 + 16, c * 16:c * 16 + 16] = tiles[ids[r, c]]
@@ -132,7 +137,7 @@ du = (((uniq[:, None, :].astype(np.float32) - amiga_rgb[None, 1:, :]) ** 2) * wt
 qimg = amiga_rgb[1:][du.argmin(axis=1)][inv.reshape(-1)].reshape(src.shape)
 err = np.abs(qimg - src).mean()
 fh = HUD_BOTTOM - HUD_TOP
-picks = [3, 14, 24, 38]
+picks = [p for p in (3, 14, 24, 38) if p < len(frames)]
 strip = np.concatenate([qimg[f * fh:(f + 1) * fh] for f in picks], axis=1).astype(np.uint8)
 Image.fromarray(strip).save(os.path.join(outdir, 'quant_%d.png' % NCOL))
 if NCOL == 32: Image.fromarray(np.concatenate([src[f * fh:(f + 1) * fh] for f in picks], axis=1)).save(os.path.join(outdir, 'quant_arcade.png'))

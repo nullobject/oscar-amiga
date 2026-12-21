@@ -10,6 +10,11 @@
 #define SCENE_LINE_BYTES (BUF_WORDS * 2 * NB_BPP) // one interleaved buffer line
 
 extern uint32_t scene_front_blits; // front cells redrawn so far
+// Raster lines the last picture spent on: tile columns, erase, bobs (with
+// the look at the front cells under them), front cells. A blit still running
+// when a phase ends is charged to the next one; the last waits for its own.
+#define SCENE_PHASES 4
+extern uint16_t scene_phase[SCENE_PHASES];
 extern uint16_t scene_dropped; // bobs skipped for want of rect slots
 
 bool scene_init(void);
@@ -22,7 +27,8 @@ void scene_begin(int16_t cam_x, int16_t cam_y);
 /** Draws @p count bobs into the back buffer, in order. A record is three words:
  *  world x, world y, bob id. */
 void scene_bobs(const uint16_t *records, uint16_t count);
-/** Finishes the picture: puts back the tile pixels that cover the bobs. */
+/** Finishes the picture: puts back the tile pixels that cover the bobs, and
+ *  waits for the blitter. */
 void scene_end(void);
 /** Points the copper list at the back buffer (it shows from the next frame top)
  *  and makes the other buffer the back one. Wait for the blitter first. */

@@ -1,10 +1,14 @@
 # Oscar OCS display prototype. Same toolchain as eloquent-inmates: vbcc (+kick13),
 # NDK 1.3 (NDK_INC), fs-uae. The assets in build/ come from tools/convert_stage.py
 # and tools/convert_sprites.py (run from the folder above; see their docstrings).
-# DEFS=-DBENCH: play the recording once, write build/result.txt and exit.
+# DEFS=-DBENCH: play the recording once, write build/result.txt and build/work.txt
+#   (every picture's drawing time, by phase) and exit.
 # DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/).
+# DEFS="-DLOOP_FIRST=n -DLOOP_END=m": play only recorded frames n (odd) up to m.
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 # DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
+# DEFS=-DNOPRI: wait for the blitter without giving it priority, for comparison.
+# DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
 CONFIG = +kick13
 EXE = build/oscar
 SRC = src/main.c src/scene.c src/blit.c
@@ -37,9 +41,9 @@ $(EXE): $(OBJ)
 build/%.o: src/%.c $(wildcard src/*.h) build/stage.h build/replay.h build/defs.stamp
 	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
-# -DNOBLIT in DEFS also reaches the assembly.
+# -DNOBLIT and -DNOPRI in DEFS also reach the assembly.
 build/bobs.o: src/bobs.s build/stage.h build/defs.stamp
-	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) -o $@ $<
+	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) $(if $(findstring NOPRI,$(DEFS)),-DNOPRI=1) -o $@ $<
 
 build/assets.o: src/assets.s $(ASSETS)
 	vasmm68k_mot -quiet -Fhunk -o $@ $<

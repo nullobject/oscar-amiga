@@ -106,7 +106,7 @@ static void poll_keyboard(void) {
     key_state[code] = up ? 0 : 1;
     if (!up) {
       if (code == 0x45) want_quit = 1;                                           /* Esc */
-      if (code == 0x01) want_restart = 1;                                        /* 1 */
+      if (code == 0x13 || code == 0x01) want_restart = 1;                        /* R / 1 */
       if (code == 0x37) want_mute = 1;                                           /* M */
       if (code == 0x17) want_invincible = 1;                                     /* I */
       if (code == 0x19) want_pause = 1;                                          /* P */
@@ -141,10 +141,10 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
   }
   f = 0;
   while (!want_quit && (*ciaa_pra & 0x40)) {
-    if (is_title && (f % 20) == 0) {
+    wait_line(SYNC_LINE);
+    if (is_title && f > 0 && (f % 20) == 0) {
       overlay_draw_title(hi, (uint8_t)(((f / 20) & 1) == 0));
     }
-    wait_line(SYNC_LINE);
     wait_line_leave(SYNC_LINE);
     if (want_mute) {
       want_mute = 0;
@@ -187,13 +187,13 @@ static uint8_t read_live_in0(uint32_t tick) {
   if (!(*ciaa_pra & 0x80)) bits |= 0x10;                   /* Joy Button 1 = Fire */
   if (!(custom.potinp & 0x4000)) bits |= 0x40;             /* Joy Button 2 = Power-Up */
 
-  /* Keyboard (Arrows / WASD, Ctrl/Z = Fire, Space/X = Jump, Return/C/RAlt = Weapon Select) */
+  /* Keyboard (Arrows/WASD, Ctrl/Z/RAmiga = Fire, Space/X/LAlt = Jump, Return/C/RAlt = Weapon Select) */
   if (key_state[0x4C] || key_state[0x11]) bits |= 0x01;    /* Up / W */
   if (key_state[0x4D] || key_state[0x21]) bits |= 0x02;    /* Down / S */
   if (key_state[0x4F] || key_state[0x20]) bits |= 0x04;    /* Left / A */
   if (key_state[0x4E] || key_state[0x22]) bits |= 0x08;    /* Right / D */
-  if (key_state[0x63] || key_state[0x31]) bits |= 0x10;    /* Ctrl / Z = Fire */
-  if (key_state[0x40] || key_state[0x32]) bits |= 0x20;    /* Space / X = Jump */
+  if (key_state[0x63] || key_state[0x31] || key_state[0x67]) bits |= 0x10; /* Ctrl / Z / RAmiga = Fire */
+  if (key_state[0x40] || key_state[0x32] || key_state[0x64]) bits |= 0x20; /* Space / X / LAlt = Jump */
   if (key_state[0x44] || key_state[0x33] || key_state[0x65]) bits |= 0x40; /* Return / C / RAlt = Select */
 
   /* 1-button joystick convenience: pushing Up on joystick also jumps unless crouching */
@@ -208,6 +208,19 @@ static uint8_t pending_stage_change;
 static uint8_t pending_keep_player;
 static uint8_t pending_game_over;
 static uint8_t pending_stage_clear;
+
+static void shutdown_display(struct View *old_view, uint16_t old_dma) {
+  audio_cleanup();
+  custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
+  custom.dmacon = DMAF_SETCLR | old_dma;
+  WaitBlit();
+  DisownBlitter();
+  LoadView(old_view);
+  WaitTOF();
+  WaitTOF();
+  custom.cop1lc = (uint32_t)GfxBase->copinit;
+  RethinkDisplay();
+}
 
 static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   oscar_in0 = read_live_in0(tick);
@@ -368,8 +381,9 @@ int main(void) {
   custom.dmacon = DMAF_RASTER | DMAF_SPRITE;
   custom.cop1lc = (uint32_t)copper_list();
   custom.dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_COPPER | DMAF_BLITTER;
+  custom.bltafwm = 0xFFFF;
   custom.potgo = 0xFF00; /* enable Button 2 pull-up */
-  clock_last = BEAM_LINE();
+  READ_BEAM_LINE_SAFE(clock_last);
 
   /* Load initial live stage pack (default Stage 1, or -DSTART_STAGE=1..8) */
 #if defined(START_STAGE)
@@ -403,15 +417,7 @@ int main(void) {
     want_stage = 0;
   }
   if (want_quit || !(*ciaa_pra & 0x40)) {
-    audio_cleanup();
-    custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
-    custom.dmacon = DMAF_SETCLR | old_dma;
-    WaitBlit();
-    DisownBlitter();
-    LoadView(old_view);
-    WaitTOF(); WaitTOF();
-    custom.cop1lc = (uint32_t)GfxBase->copinit;
-    RethinkDisplay();
+    shutdown_display(old_view, old_dma);
 #if !defined(NOHUD)
     hud_cleanup();
 #endif
@@ -424,15 +430,7 @@ int main(void) {
   uint32_t flipped = 0;
   ok = load_live_stage(start_stage, 0, &schip, &flipped);
   if (!ok) {
-    audio_cleanup();
-    custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
-    custom.dmacon = DMAF_SETCLR | old_dma;
-    WaitBlit();
-    DisownBlitter();
-    LoadView(old_view);
-    WaitTOF(); WaitTOF();
-    custom.cop1lc = (uint32_t)GfxBase->copinit;
-    RethinkDisplay();
+    shutdown_display(old_view, old_dma);
     stage_unload(&stage);
 #if !defined(NOHUD)
     hud_cleanup();
@@ -474,7 +472,12 @@ int main(void) {
     uint32_t chip_free, stage_chip, stage_any, bobs, missing;
     uint16_t sx, sy, px, py;
   } slog[8];
-  for (short i = 0; i < 8; i++) slog[i].ok = 0;
+  for (short i = 0; i < 8; i++) {
+    slog[i].ok = 0;
+    slog[i].chip_free = slog[i].stage_chip = slog[i].stage_any = 0;
+    slog[i].bobs = slog[i].missing = 0;
+    slog[i].sx = slog[i].sy = slog[i].px = slog[i].py = 0;
+  }
   uint32_t stage_pics = 0, stage_bobs = 0, stage_miss0 = 0;
   uint8_t test_idx = 0;
 #endif
@@ -598,14 +601,21 @@ int main(void) {
     blit_wait();
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
 
-    /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames */
-    uint32_t now;
-    for (;;) {
-      wait_line(SYNC_LINE);
-      now = clock_tick();
-      if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
-      wait_line_leave(SYNC_LINE);
-      clock_tick();
+    /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames.
+     * If a busy frame finished slightly past SYNC_LINE (lines 294..308, still
+     * well before copper restarts at line 0), flip immediately instead of
+     * spinning 312 lines and dropping from 25 fps to 16.7 fps. */
+    uint32_t now = clock_tick();
+    uint16_t cur_line = clock_last;
+    if (!(now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2 &&
+          cur_line >= SYNC_LINE && cur_line <= 308)) {
+      for (;;) {
+        wait_line(SYNC_LINE);
+        now = clock_tick();
+        if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
+        wait_line_leave(SYNC_LINE);
+        clock_tick();
+      }
     }
     scene_flip();
 #if !defined(NOHUD)
@@ -674,20 +684,10 @@ int main(void) {
 #endif
   }
 
-  audio_cleanup();
-  custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
-  custom.dmacon = DMAF_SETCLR | old_dma;
-  WaitBlit();
-  DisownBlitter();
-  LoadView(old_view);
-  WaitTOF();
-  WaitTOF();
-  custom.cop1lc = (uint32_t)GfxBase->copinit;
-  RethinkDisplay();
+  shutdown_display(old_view, old_dma);
 
   uint32_t chip_playing = AvailMem(MEMF_CHIP);
   stage_unload(&stage);
-  audio_cleanup();
 #if !defined(NOHUD)
   hud_cleanup();
 #endif
@@ -696,9 +696,9 @@ int main(void) {
   extern uint32_t sprites_missing;
   FILE *out = fopen("play_result.txt", "w");
   if (out) {
-    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu audio_triggers %lu\n",
+    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu dropped %u audio_triggers %lu\n",
             (unsigned long)pictures, (unsigned long)tick, (unsigned long)bobs_sum,
-            (unsigned long)sprites_missing, (unsigned long)audio_triggers);
+            (unsigned long)sprites_missing, (unsigned)scene_dropped, (unsigned long)audio_triggers);
     fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu vbl_frames %lu\n",
             (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3],
             (unsigned long)vbl_sum);

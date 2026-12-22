@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Extract authentic 3-voice Amiga Paula BGM tracks from Psycho-Nics Oscar's
-6502 sound ROM (roms/ed12) into a compact C header (amiga/build/bgm_data.h).
+"""Extract authentic 3-voice Amiga Paula BGM tracks AND real YM3526 (OPL)
+per-patch 2-stage (attack + sustain) wavetables from Psycho-Nics Oscar's
+6502 sound ROM (roms/ed12).
 
-usage: extract_bgm.py <ed12_path> <out_header>
+usage: extract_bgm.py <ed12_path> <out_header> <out_waves_s>
 
 roms/ed12 is never committed to git; this script runs at build time just like
-tools/trans6809.py and amiga/tools/convert_stage.py.
+tools/trans6809.py and amiga/tools/render_sfx.py.
 
 Compact per-voice bytecode emitted into bgm_data.h:
   0x00, dur           Rest for `dur` sub-ticks (1 sub-tick = 3 ed12 ticks)
   0x01..0x5F, dur     Play MIDI note (1..95) for `dur` sub-ticks (dur 1..255)
+  0xFB, patch_id      Select YM3526 OPL wavetable patch (0..BGM_PATCH_COUNT-1)
   0xFC, count         Loop start (nestable up to 4 deep)
   0xFD                Loop end
   0xFE, hi, lo        Loop track back to byte offset (hi<<8)|lo (within track)
   0xFF                End of track (silence)
 """
+import math
 import os
 import sys
+
+import numpy as np
 
 # Songs to extract: (cmd_id, name, [bass_ch, arp_ch, lead_ch], [bass_oct_add, arp_oct_add, lead_oct_add])
 # Channel indices in ed12 15-bit header mask:
@@ -37,6 +42,9 @@ SONGS = [
     # 6: Stage 8 Final Boss Theme (A minor, 179 BPM)
     (0x32, 'BOSS8',  [3, 5, 7],  [12, 12, 12]),
 ]
+
+# YM3526 (OPL) operator frequency multiplier table (reg $20 bits 0..3)
+OPL_MULT = [0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 12, 12, 15, 15]
 
 
 def u16le(rom, addr):
@@ -88,8 +96,155 @@ def find_main_tempo(rom, chans):
     return tempos[-1] if tempos else 0x157C
 
 
-def compile_voice(rom, start_pc, oct_add, is_bass):
-    """Translate an ed12 track preserving 0x9A/0x9B loops and 0x99 loop points."""
+def synthesize_opl_cycle(pbytes, n_samples, km, kc, m_atten_db):
+    """Render one exact periodic cycle of a YM3526 2-op FM/Additive patch.
+
+    Oversamples 16x for accurate OPL feedback steady-state, then FFT band-limits
+    strictly below wavetable Nyquist (zero aliasing on Paula) and phase-aligns
+    the fundamental to rising zero-crossing so Attack->Sustain morphing is click-free.
+    """
+    m20, m40, m60, m80, c20, c40, c60, c80, c0 = pbytes
+    fb = (c0 >> 1) & 7
+    cnt = c0 & 1
+
+    ovs = 16
+    N = n_samples * ovs
+    # Exact YM3526 OPL feedback depth (FB=1..7 -> pi/16 .. 4*pi rad)
+    fb_rad = (2.0 ** (fb - 1) * math.pi / 16.0) if fb > 0 else 0.0
+    # Exact YM3526 OPL peak modulation index (TL=0 -> 4*pi rad)
+    i_mod = 4.0 * math.pi * (10.0 ** (-m_atten_db / 20.0))
+    a_mod = 10.0 ** (-m_atten_db / 20.0)
+
+    # Warm up 4 cycles so feedback reaches steady periodic oscillation
+    p1 = p2 = 0.0
+    car_out = np.zeros(N, dtype=np.float64)
+    two_pi_n = 2.0 * math.pi / N
+    for cyc in range(5):
+        for i in range(N):
+            th = two_pi_n * i
+            m = math.sin(km * th + fb_rad * 0.5 * (p1 + p2))
+            p2 = p1
+            p1 = m
+            if cyc == 4:
+                if cnt == 0:
+                    car_out[i] = math.sin(kc * th + i_mod * m)
+                else:
+                    car_out[i] = 0.5 * (math.sin(kc * th) + a_mod * m)
+
+    # FFT band-limit to wavetable Nyquist (strictly < n_samples/2) and zero DC
+    spec = np.fft.rfft(car_out)
+    max_h = max(1, (n_samples // 2) - 1)
+    spec[max_h + 1:] = 0
+    spec[0] = 0
+
+    # Phase-align dominant fundamental harmonic (kc if integer else 1) to rising sin(0)=0
+    ref_h = int(round(kc))
+    if ref_h < 1 or ref_h > max_h or abs(spec[ref_h]) < 1e-6:
+        ref_h = int(np.argmax(np.abs(spec[1:max_h + 1]))) + 1
+    # For pure sin(ref_h * th), rfft bin ref_h has phase -pi/2
+    cur_ang = np.angle(spec[ref_h])
+    delta = (-math.pi / 2.0) - cur_ang
+    ks = np.arange(len(spec), dtype=np.float64)
+    spec *= np.exp(1j * (delta * (ks / ref_h)))
+
+    bl = np.fft.irfft(spec, n=n_samples)
+    peak = float(np.max(np.abs(bl)))
+    if peak > 1e-6:
+        bl = bl * (116.0 / peak)
+    return np.clip(np.rint(bl), -127, 127).astype(np.int8)
+
+
+def build_opl_patch_waves(rom, pptr, is_bass):
+    """Build 2-stage (Attack + Sustain) Paula wavetables for one 9-byte ed12 OPL patch."""
+    pbytes = rom[pptr - 0x8000:pptr - 0x8000 + 9]
+    m20, m40, m60, m80, c20, c40, c60, c80, c0 = pbytes
+    mmul = OPL_MULT[m20 & 15]
+    cmul = OPL_MULT[c20 & 15]
+    mtl_db = (m40 & 63) * 0.75
+    mdr = m60 & 15
+    msl_db = min(93.0, (m80 >> 4) * 3.0)
+    cdr = c60 & 15
+    csl = c80 >> 4
+
+    # Choose wavetable length and exact integer harmonic pair (km, kc):
+    # - Bass (v==0): 32-byte 1-cycle wave, per_shift=1 (plays at per16 >> 1 -> exact pitch)
+    # - 2-cycle sub-harmonic Arp/Lead (mMUL < cMUL with ratio ~2, e.g. 0.5:1, 1:2, 7:2):
+    #   32-byte 2-cycle wave, per_shift=0 (plays at per16 -> exact pitch + true sub-harmonic!)
+    # - Standard Arp/Lead: 16-byte 1-cycle wave, per_shift=0 (works up to MIDI 93 >= per 124)
+    if is_bass:
+        n_samples = 32
+        per_shift = 1
+        km = max(1.0, round(mmul / cmul))
+        kc = 1.0
+    elif mmul < cmul and (cmul / mmul) <= 3.6 and abs((2.0 * mmul / cmul) - round(2.0 * mmul / cmul)) < 0.05:
+        n_samples = 32
+        per_shift = 0
+        km = float(round(2.0 * mmul / cmul))
+        kc = 2.0
+    elif mmul >= cmul:
+        n_samples = 16
+        per_shift = 0
+        km = float(min(7, max(1, round(mmul / cmul))))
+        kc = 1.0
+    else:
+        # High carrier/mod ratio (e.g. 0xE0DA 1:6, 0xE0F5 0.5:5, 0xE026 12:7):
+        # fundamental period is modulator cycle; clamp carrier harmonic within 16B Nyquist
+        n_samples = 16
+        per_shift = 0
+        km = 1.0
+        kc = float(min(5, max(2, round(cmul / mmul))))
+
+    # Attack snapshot = initial modulator TL; Sustain = after modulator decay toward SL
+    # (cap effective decay at +36 dB if mDR is moderate so sustain still keeps FM warmth)
+    if mdr == 0:
+        sus_db = mtl_db
+    else:
+        decay_drop = min(msl_db, 12.0 + mdr * 4.5)
+        sus_db = min(72.0, mtl_db + decay_drop)
+
+    w_atk = synthesize_opl_cycle(pbytes, n_samples, km, kc, mtl_db)
+    w_sus = synthesize_opl_cycle(pbytes, n_samples, km, kc, sus_db)
+
+    # Derive attack-stage duration (in 25 Hz pictures) from real modulator decay rate mDR
+    if mdr >= 8:
+        atk_pics = 1
+    elif mdr >= 5:
+        atk_pics = 2
+    elif mdr >= 3:
+        atk_pics = 3
+    elif mdr >= 1:
+        atk_pics = 4
+    else:
+        atk_pics = 3
+
+    # Derive sustain volume multiplier (Q6: 64 = 1.0x bgm_vol_lo) from real carrier cDR/cSL:
+    # held organ/brass (cDR==0) sustains fuller; percussive plucks (cDR>=3, cSL>=10) drop crisper
+    if cdr == 0:
+        sus_vol = 80
+    elif cdr >= 3 and csl >= 10:
+        sus_vol = 52
+    else:
+        sus_vol = 64
+
+    return {
+        'pptr': pptr,
+        'is_bass': is_bass,
+        'n_samples': n_samples,
+        'len_words': n_samples // 2,
+        'per_shift': per_shift,
+        'atk_pics': atk_pics,
+        'sus_vol': sus_vol,
+        'w_atk': w_atk,
+        'w_sus': w_sus,
+        'km': km,
+        'kc': kc,
+        'mtl_db': mtl_db,
+        'sus_db': sus_db,
+    }
+
+
+def compile_voice(rom, start_pc, oct_add, is_bass, patch_map):
+    """Translate an ed12 track preserving 0x97 patches, 0x9A/0x9B loops, and 0x99 loop points."""
     out = bytearray()
     pc_to_out = {}
     pc = start_pc
@@ -154,6 +309,12 @@ def compile_voice(rom, start_pc, oct_add, is_bass):
             pptr = u16le(rom, pc); pc += 2
             cmul = rom[pptr - 0x8000 + 4] & 0x0F
             cmul_shift = -12 if cmul == 0 else (12 if cmul == 2 else 0)
+            key = (pptr, bool(is_bass))
+            if key not in patch_map:
+                patch_map[key] = len(patch_map)
+            pid = patch_map[key]
+            out.append(0xFB)
+            out.append(pid)
         elif b == 0x98:
             pc += 2
         elif b == 0x99:
@@ -167,7 +328,6 @@ def compile_voice(rom, start_pc, oct_add, is_bass):
             elif dst > pc:
                 pc = dst
             else:
-                # Backward jump to unseen address (e.g. middle of intro): loop to start
                 out.append(0xFE)
                 out.append(0)
                 out.append(0)
@@ -189,53 +349,132 @@ def compile_voice(rom, start_pc, oct_add, is_bass):
     return bytes(out), False
 
 
+def fmt_dc_b(data):
+    lines = []
+    for i in range(0, len(data), 16):
+        chunk = ','.join(f'${b:02x}' for b in data[i:i + 16])
+        lines.append(f'        dc.b    {chunk}')
+    return lines
+
+
 def main():
-    if len(sys.argv) != 3:
-        sys.exit('usage: extract_bgm.py <ed12_path> <out_header>')
-    ed12_path, out_path = sys.argv[1], sys.argv[2]
+    if len(sys.argv) != 4:
+        sys.exit('usage: extract_bgm.py <ed12_path> <out_header> <out_waves_s>')
+    ed12_path, out_h, out_s = sys.argv[1], sys.argv[2], sys.argv[3]
     rom = open(ed12_path, 'rb').read()
     assert len(rom) == 32768, f'expected 32KB ed12 ROM, got {len(rom)}'
 
     blob = bytearray()
     song_meta = []
+    patch_map = {}  # (pptr, is_bass) -> patch_id
 
     for cmd, name, ch_list, oct_adds in SONGS:
         chans = get_song_channels(rom, cmd)
         tempo = find_main_tempo(rom, chans)
-        # ed12 IRQ = 868.0556 Hz; tick_hz = 868.0556 * tempo / 65536; subtick = 3 ed12 ticks
-        # step_q8 = subticks per 25 Hz Amiga picture in 8.8 fixed point
         tick_hz = 868.0556 * tempo / 65536.0
         step_q8 = max(16, int(round((tick_hz / 3.0 / 25.0) * 256.0)))
         v_ofs = []
         looped = False
         for vi, (ch, oadd) in enumerate(zip(ch_list, oct_adds)):
             v_ofs.append(len(blob))
-            vbytes, vloop = compile_voice(rom, chans[ch], oadd, is_bass=(vi == 0))
+            vbytes, vloop = compile_voice(rom, chans[ch], oadd, is_bass=(vi == 0), patch_map=patch_map)
             blob.extend(vbytes)
             looped = looped or vloop
         song_meta.append((cmd, name, step_q8, 1 if looped else 0, v_ofs))
         print(f'BGM 0x{cmd:02X} ({name:6s}): tempo=0x{tempo:04X} ({tick_hz*60/24:5.1f} BPM, step_q8={step_q8:3d}) '
               f'loop={int(looped)} bytes={len(blob) - v_ofs[0]:4d}')
 
-    os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
+    # Synthesize real YM3526 OPL 2-stage (Attack + Sustain) wavetables for every used patch
+    wave_blob = bytearray()
+    patch_entries = []
+    for (pptr, is_bass), pid in sorted(patch_map.items(), key=lambda kv: kv[1]):
+        info = build_opl_patch_waves(rom, pptr, is_bass)
+        atk_bytes = info['w_atk'].tobytes()
+        sus_bytes = info['w_sus'].tobytes()
+        atk_ofs = len(wave_blob)
+        wave_blob.extend(atk_bytes)
+        if sus_bytes == atk_bytes:
+            sus_ofs = atk_ofs
+        else:
+            sus_ofs = len(wave_blob)
+            wave_blob.extend(sus_bytes)
+        info['pid'] = pid
+        info['atk_ofs'] = atk_ofs
+        info['sus_ofs'] = sus_ofs
+        patch_entries.append(info)
+        role = 'Bass' if is_bass else 'Lead/Arp'
+        same = ' (static)' if sus_ofs == atk_ofs else ''
+        print(
+            f'  OPL patch {pid:2d} (0x{pptr:04X} {role:8s}): '
+            f'{info["n_samples"]:2d}B sh={info["per_shift"]} km={info["km"]:g}:kc={info["kc"]:g} '
+            f'mTL={info["mtl_db"]:4.1f}->{info["sus_db"]:4.1f}dB atk={info["atk_pics"]}p susV={info["sus_vol"]}{same}'
+        )
+
+    # Emit assembly Chip RAM wavetable hunk (merged into section sfx,data_c at link time)
+    os.makedirs(os.path.dirname(out_s) or '.', exist_ok=True)
+    s_lines = [
+        '; Auto-generated from roms/ed12 by amiga/tools/extract_bgm.py -- do not commit.',
+        '; Authentic YM3526 (OPL) 2-stage Attack/Sustain single-cycle BGM wavetables in Chip RAM.',
+        '        xdef    _bgm_wave_data',
+        '',
+        '        section sfx,data_c',
+        '        even',
+        '_bgm_wave_data:',
+    ]
+    for info in patch_entries:
+        n = info['n_samples']
+        s_lines.append(f'; Patch {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} ATK ({n}B)')
+        s_lines.extend(fmt_dc_b(wave_blob[info['atk_ofs']:info['atk_ofs'] + n]))
+        if info['sus_ofs'] != info['atk_ofs']:
+            s_lines.append(f'; Patch {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} SUS ({n}B)')
+            s_lines.extend(fmt_dc_b(wave_blob[info['sus_ofs']:info['sus_ofs'] + n]))
+    with open(out_s, 'w') as f:
+        f.write('\n'.join(s_lines) + '\n')
+
+    # Emit C header
+    os.makedirs(os.path.dirname(out_h) or '.', exist_ok=True)
     lines = [
-        '/* Auto-generated from roms/ed12 by amiga/tools/extract_bgm.py — do not commit. */',
+        '/* Auto-generated from roms/ed12 by amiga/tools/extract_bgm.py -- do not commit. */',
         '#ifndef BGM_DATA_H',
         '#define BGM_DATA_H',
         '#include <stdint.h>',
         '',
-        f'#define BGM_SONG_COUNT {len(song_meta)}',
-        f'#define BGM_BLOB_BYTES {len(blob)}',
+        f'#define BGM_SONG_COUNT  {len(song_meta)}',
+        f'#define BGM_BLOB_BYTES  {len(blob)}',
+        f'#define BGM_PATCH_COUNT {len(patch_entries)}',
+        f'#define BGM_WAVE_BYTES  {len(wave_blob)}',
+        '',
+        'extern const int8_t bgm_wave_data[];',
+        '',
+        'struct BgmPatch {',
+        '  uint16_t atk_ofs;   /* byte offset into bgm_wave_data (Attack FM cycle) */',
+        '  uint16_t sus_ofs;   /* byte offset into bgm_wave_data (Sustain FM cycle) */',
+        '  uint8_t  len_words; /* Paula ac_len (8 for 16B, 16 for 32B) */',
+        '  uint8_t  per_shift; /* 1 for 32B 1-cycle Bass, 0 for 16B or 32B 2-cycle */',
+        '  uint8_t  atk_pics;  /* 25 Hz pictures before morphing ATK -> SUS */',
+        '  uint8_t  sus_vol;   /* sustain vol multiplier (Q6: 64 = 1.0x bgm_vol_lo) */',
+        '};',
+        '',
+        'static const struct BgmPatch bgm_patches[BGM_PATCH_COUNT] = {',
+    ]
+    for info in patch_entries:
+        lines.append(
+            f'  {{ {info["atk_ofs"]:4d}, {info["sus_ofs"]:4d}, {info["len_words"]:2d}, '
+            f'{info["per_shift"]}, {info["atk_pics"]}, {info["sus_vol"]:2d} }}, '
+            f'/* {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} */'
+        )
+    lines.extend([
+        '};',
         '',
         'struct BgmSong {',
         '  uint8_t cmd;',
         '  uint8_t looped;',
-        '  uint16_t step_q8;    /* sub-ticks per 25 Hz picture (8.8 fixed point) */',
+        '  uint16_t step_q8;      /* sub-ticks per 25 Hz picture (8.8 fixed point) */',
         '  uint16_t voice_ofs[3]; /* 0=Bass(AUD0), 1=Arp(AUD1), 2=Lead(AUD2) */',
         '};',
         '',
         'static const struct BgmSong bgm_songs[BGM_SONG_COUNT] = {',
-    ]
+    ])
     for cmd, name, step_q8, looped, v_ofs in song_meta:
         lines.append(f'  {{ 0x{cmd:02X}, {looped}, {step_q8}, {{ {v_ofs[0]}, {v_ofs[1]}, {v_ofs[2]} }} }}, /* {name} */')
     lines.append('};')
@@ -246,9 +485,6 @@ def main():
         lines.append(f'  {chunk},')
     lines.append('};')
     lines.append('')
-    # Exact PAL Amiga Paula periods for a 16-byte single-cycle waveform:
-    #   period = round(3546895 / (16 * 440 * 2^((midi - 69)/12)))
-    # For a 32-byte bass waveform, shift right by 1 (>> 1).
     lines.append('static const uint16_t bgm_per16[96] = {')
     pers = []
     for m in range(96):
@@ -263,8 +499,12 @@ def main():
     lines.append('};')
     lines.append('')
     lines.append('#endif')
-    open(out_path, 'w').write('\n'.join(lines) + '\n')
-    print(f'wrote {out_path}: {len(song_meta)} songs, {len(blob)} bytes total')
+    with open(out_h, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    print(
+        f'wrote {out_h} + {out_s}: {len(song_meta)} songs ({len(blob)} B bytecode), '
+        f'{len(patch_entries)} OPL patches ({len(wave_blob)} B Chip RAM)'
+    )
 
 
 if __name__ == '__main__':

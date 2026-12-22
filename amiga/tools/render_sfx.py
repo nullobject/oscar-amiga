@@ -4,7 +4,7 @@ sound ROM (roms/ed12) by emulating the DECO 222 6502 CPU and YM2203 (OPN 4-op FM
 + 3-channel SSG) sound chip at build time.
 
 Outputs:
-  - amiga/build/sfx_data.s  (`section sfx,data_c`: 4B silence + 64B BGM waves + PCM)
+  - amiga/build/sfx_data.s  (`section sfx,data_c`: 4B silence + YM2203 SFX PCM)
   - amiga/build/sfx_data.h  (C lookup table for sound commands 0x04..0x28)
 
 Optional:
@@ -1115,32 +1115,6 @@ def write_wav(path, samples_f, rate):
         wf.writeframes(s16.tobytes())
 
 
-def generate_bgm_waves():
-    """Exact same 64B BGM wavetables previously synthesized in audio.c."""
-    sin32 = [
-        0, 25, 49, 71, 90, 106, 117, 125,
-        127, 125, 117, 106, 90, 71, 49, 25,
-        0, -25, -49, -71, -90, -106, -117, -125,
-        -127, -125, -117, -106, -90, -71, -49, -25,
-    ]
-    def fsin(ph):
-        return sin32[(ph >> 11) & 31]
-    def clamp8(v):
-        return max(-127, min(127, v))
-    bass = []
-    for i in range(32):
-        p = (i << 11) & 0xFFFF
-        v = (fsin(p) * 6 + fsin((p * 2) & 0xFFFF) * 4 + fsin((p * 3) & 0xFFFF) * 2 + fsin((p * 5) & 0xFFFF)) >> 3
-        bass.append(clamp8(v))
-    arp = [92 if i < 4 else -46 for i in range(16)]
-    lead = []
-    for i in range(16):
-        p = (i << 12) & 0xFFFF
-        v = (fsin(p) * 5 + fsin((p * 2) & 0xFFFF) * 4 + fsin((p * 3) & 0xFFFF) * 3 + fsin((p * 4) & 0xFFFF) * 2) >> 3
-        lead.append(clamp8(v))
-    return bytes(b & 0xFF for b in bass), bytes(b & 0xFF for b in arp), bytes(b & 0xFF for b in lead)
-
-
 def fmt_dc_b(data):
     lines = []
     for i in range(0, len(data), 16):
@@ -1162,10 +1136,9 @@ def main():
     if len(rom) != 32768:
         sys.exit(f"expected 32768-byte ed12 ROM, got {len(rom)}")
 
-    # Header layout in section sfx,data_c: silence (4B) + bass (32B) + arp (16B) + lead (16B) = 68B
-    bass_w, arp_w, lead_w = generate_bgm_waves()
-    blob = bytearray(b"\x00\x00\x00\x00" + bass_w + arp_w + lead_w)
-    assert len(blob) == 68
+    # Header layout in section sfx,data_c: 4B silence + rendered YM2203 SFX PCM
+    blob = bytearray(b"\x00\x00\x00\x00")
+    assert len(blob) == 4
 
     unique_meta = {}   # cmd -> (ofs, len_words, period, dur_pics, n_bytes, rate, name)
     cmd_entries = []   # 37 entries for 0x04..0x28
@@ -1200,22 +1173,22 @@ def main():
         dur_pics = max(2, min(40, int(math.ceil((n_bytes / eff_rate) * 25.0))))
         cmd_entries.append((cmd, ofs, len_words, period, dur_pics, vol, prio, name, alias, pscale))
 
-    total_pcm = len(blob) - 68
+    total_pcm = len(blob) - 4
     total_chip = len(blob)
 
     # Emit assembly Chip RAM hunk
     os.makedirs(os.path.dirname(args.out_s) or ".", exist_ok=True)
     s_lines = [
         "; Auto-generated from roms/ed12 by amiga/tools/render_sfx.py -- do not commit.",
-        "; Zero-copy Chip RAM hunk: 4B silence + 64B BGM waves + YM2203-rendered 8-bit PCM.",
+        "; Zero-copy Chip RAM hunk: 4B silence + YM2203-rendered 8-bit SFX PCM.",
         "        xdef    _sfx_chip_data",
         "",
         "        section sfx,data_c",
         "        even",
         "_sfx_chip_data:",
-        "; Silence (0..3) + BGM Bass (4..35) + Arp (36..51) + Lead (52..67)",
+        "; Silence (0..3)",
     ]
-    s_lines.extend(fmt_dc_b(blob[:68]))
+    s_lines.extend(fmt_dc_b(blob[:4]))
     for cmd in range(0x04, 0x29):
         if cmd in unique_meta:
             ofs, _, _, _, n_bytes, rate, name = unique_meta[cmd]
@@ -1234,12 +1207,6 @@ def main():
         "",
         "#define SFX_SILENCE_OFS    0",
         "#define SFX_SILENCE_BYTES  4",
-        "#define SFX_WAVE_BASS_OFS  4",
-        "#define SFX_WAVE_BASS_LEN  32",
-        "#define SFX_WAVE_ARP_OFS   36",
-        "#define SFX_WAVE_ARP_LEN   16",
-        "#define SFX_WAVE_LEAD_OFS  52",
-        "#define SFX_WAVE_LEAD_LEN  16",
         f"#define SFX_PCM_BYTES      {total_pcm}",
         f"#define SFX_CHIP_BYTES     {total_chip}",
         "#define SFX_CMD_FIRST      0x04",
@@ -1270,7 +1237,7 @@ def main():
 
     print(
         f"rendered {len(unique_meta)} unique YM2203 SFX: "
-        f"{total_pcm} B PCM + 68 B waves/silence = {total_chip} B Chip RAM -> {args.out_s}, {args.out_h}"
+        f"{total_pcm} B PCM + 4 B silence = {total_chip} B Chip RAM -> {args.out_s}, {args.out_h}"
     )
 
 

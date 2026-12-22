@@ -244,6 +244,12 @@ def main():
     # Stage end bosses (from sub spawn_stage_special_tab $5FB2)
     BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
     stage_types |= BOSS_TYPES.get(stage, set())
+    # Ensure enemy_05 (grenade thrower) kneeling/aiming frame 5 (BBF7[5]=0x15A / BC01[5]=0x158) is always present L & R!
+    if 5 in stage_types:
+        for pair in ((0x15A, 0x158, 1, 0, 0), (0x158, 0x15A, 1, 1, 0)):
+            wide_cells.add(pair)
+            counts[('w', pair)] += 10
+        codes_by_col.add((0x15A, 1)); codes_by_col.add((0x158, 1))
     # Lifts on Stages 5-8 (idx 4..7): sprites_lifts draws 16x16 codes $026C, $026D in colour 5
     if stage >= 4:
         for cd in (0x026C, 0x026D):
@@ -252,6 +258,10 @@ def main():
                 codes_by_col.add((cd, 5))
 
     GIANT_BOSSES = {0x0F, 0x20, 0x21, 0x24, 0x25}
+    # Non-boss enemy types whose draw routine checks facing bit 4 (guaranteed symmetric L/R animation frames!)
+    DIRECTIONAL_TYPES = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+                         0x0B, 0x0C, 0x0D, 0x10, 0x11, 0x14, 0x1C}
+    dir_mirror_c, dir_mirror_t, dir_mirror_w = set(), set(), set()
     enemy_dir10_c, enemy_dir10_t, enemy_dir10_w = set(), set(), set()
     for ty in sorted(stage_types):
         if ty >= 44: continue
@@ -276,24 +286,24 @@ def main():
                 ey = max(16, py_c + dy_e)
                 m.ram[b + 3], m.ram[b + 4] = (ey >> 8) & 255, ey & 255
                 m.ram[b + 6], m.ram[b + 7] = (ex >> 8) & 255, ex & 255
-                nfr = 60 if fl_idx == 0 and dy_e == 0 else 45
+                nfr = 90 if fl_idx == 0 and dy_e == 0 else 45
+                tc, tt, tw = set(), set(), set()
+                for i in range(nfr):
+                    m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
+                    m.run_frame()
+                    collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+                if ty in DIRECTIONAL_TYPES:
+                    # Track enemy-specific sprites (code >= 0xC0, not player) for guaranteed L/R mirroring
+                    dir_mirror_c |= {it for it in tc if it[0] >= 0xC0 and it[3] == 0}
+                    dir_mirror_t |= {it for it in tt if it[0] >= 0xC0 and it[3] == 0}
+                    dir_mirror_w |= {it for it in tw if it[0] >= 0xC0 and it[1] >= 0xC0 and it[4] == 0}
                 if dir_b == 0x10:
-                    tc, tt, tw = set(), set(), set()
-                    for i in range(nfr):
-                        m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
-                        m.run_frame()
-                        collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
                     nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
                     if ty in GIANT_BOSSES:
                         boss_dir10_c |= nc; boss_dir10_t |= nt; boss_dir10_w |= nw
                     else:
                         enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
-                    cells |= tc; tall_cells |= tt; wide_cells |= tw
-                else:
-                    for i in range(nfr):
-                        m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
-                        m.run_frame()
-                        collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+                cells |= tc; tall_cells |= tt; wide_cells |= tw
         # Dying anim of enemy type
         m.restore(blob); m.dsw1 = 0xBF
         b = 0x02D6 + 30 * 16
@@ -389,12 +399,12 @@ def main():
     #    Also deduplicate redundant secondary colour-flash variants on non-pickup sprites if needed to keep Chip RAM compact.
     mirrored = set(cells)
     for cd, col, fx, fy in cells:
-        if cd < 0x80 and fy == 0:
+        if (cd < 0x80 and fy == 0) or ((cd, col, fx, fy) in dir_mirror_c):
             mirrored.add((cd, col, 1 - fx, fy))
     cells = mirrored
     mirrored_wide = set(wide_cells)
     for c0, c1, col, fx, fy in wide_cells:
-        if c0 < 0x80 and c1 < 0x80 and fy == 0:
+        if (c0 < 0x80 and c1 < 0x80 and fy == 0) or ((c0, c1, col, fx, fy) in dir_mirror_w):
             mirrored_wide.add((c1, c0, col, 1 - fx, fy))
     wide_cells = mirrored_wide
     # Drop tall_cells whose (code, fx, fy) is already covered by wide_cells (both pair orders now match wide_ofs!)
@@ -406,7 +416,7 @@ def main():
     for cd, col, fx, fy in tall_cells:
         if (cd, fx, fy) not in wide_cov:
             mirrored_tall.add((cd, col, fx, fy))
-        if cd < 0x80 and fy == 0 and (cd, 1 - fx, fy) not in wide_cov:
+        if ((cd < 0x80 and fy == 0) or ((cd, col, fx, fy) in dir_mirror_t)) and (cd, 1 - fx, fy) not in wide_cov:
             mirrored_tall.add((cd, col, 1 - fx, fy))
     tall_cells = mirrored_tall
 

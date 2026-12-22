@@ -57,6 +57,10 @@ void disk_end(void);
  *  its chip RAM is free again before any is taken for the new one. Call it
  *  between disk_begin() and disk_end(). @p stage must start out zeroed. On
  *  failure no stage is loaded. @p chip, if not NULL, gets the chip RAM figures. */
+/** Set true when the last stage_change() failed because the pack file could
+ *  not be opened (wrong floppy inserted), false on memory/format errors. */
+extern bool stage_not_found;
+
 bool stage_change(struct Stage *stage, uint16_t number, struct StageChip *chip);
 /** Frees the stage, if one is loaded, and leaves the scene with nothing to draw. */
 void stage_unload(struct Stage *stage);

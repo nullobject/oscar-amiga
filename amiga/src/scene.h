@@ -22,6 +22,9 @@ extern uint16_t scene_dropped; // bobs skipped for want of rect slots
 
 /** Allocates the display buffers. */
 bool scene_init(void);
+/** Pre-allocates the 16 KB Chip RAM runtime H-flip bob cache alongside the
+ *  display buffers so stage transitions never fragment Chip RAM. */
+bool scene_init_flip_cache(void);
 void scene_cleanup(void);
 /** Makes @p stage the one that is drawn: its map, tiles, front tiles and bobs.
  *  Nothing of the stage before is left in the buffers' bookkeeping, so the

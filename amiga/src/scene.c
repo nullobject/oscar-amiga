@@ -161,9 +161,9 @@ static uint16_t column_rows;   // plane rows of a column that are kept up: all o
 static int32_t map_row_bytes;  // from a map cell to the one below
 static void *stage_mem; // bob_info (+ flip cache slots), flip_slot[], front_ptrs, and a byte per front id
 static uint32_t stage_mem_bytes;
-#define FLIP_POOL_BYTES (20U * 1024U)
-#define FLIP_SLOTS 48
-static uint8_t *flip_pool;       // 20 KB Chip RAM on-demand H-flip cache (allocated once for live stages)
+#define FLIP_POOL_BYTES (16U * 1024U)
+#define FLIP_SLOTS 36
+static uint8_t *flip_pool;       // 16 KB Chip RAM on-demand H-flip cache (allocated at init for live stages)
 static int16_t *flip_slot;       // per src bob id -> cached bob_info index, or -1
 static uint16_t flip_used_slots;
 static uint32_t flip_pool_ofs;
@@ -310,6 +310,11 @@ bool scene_init(void) {
   bool ok = buf_alloc(&bufs[0]);
   ok = buf_alloc(&clean) && ok;
   return buf_alloc(&bufs[1]) && ok;
+}
+
+bool scene_init_flip_cache(void) {
+  if (!flip_pool) flip_pool = AllocMem(FLIP_POOL_BYTES, MEMF_CHIP);
+  return flip_pool != NULL;
 }
 
 static void stage_mem_free(void) {

@@ -260,8 +260,8 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
     custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
     if (ok) break;
 #if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
-    /* If plenty of Chip RAM is free, the pack wasn't on the inserted floppy: prompt for disk swap! */
-    if (AvailMem(MEMF_CHIP) >= 340000UL && !want_quit) {
+    /* If the pack file could not be opened, it's on the other floppy: prompt for disk swap! */
+    if (stage_not_found && !want_quit) {
       overlay_draw_insert_disk((uint8_t)(stage_num <= 4 ? 1 : 2));
       wait_line(DISPLAY_TOP - 16);
       custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
@@ -349,7 +349,7 @@ int main(void) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
 
   uint32_t chip_before = AvailMem(MEMF_CHIP);
-  bool ok = scene_init();
+  bool ok = scene_init() && scene_init_flip_cache();
 #if !defined(NOHUD)
   ok = hud_init() && ok;
 #endif

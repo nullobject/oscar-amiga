@@ -266,8 +266,8 @@ def main():
     # Stage end bosses (from sub spawn_stage_special_tab $5FB2)
     BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
     stage_types |= BOSS_TYPES.get(stage, set())
-    # Dynamically spawned sub-enemies (e.g. enemy_15 -> 0x14, enemy_17 -> 0x10, enemy_21 -> 0x0A, enemy_0F -> 0x13)
-    SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}}
+    # Dynamically spawned sub-enemies (e.g. enemy_15 -> 0x14, enemy_17 -> 0x10, enemy_21 -> 0x0A, enemy_0F -> 0x13, enemy_25 -> 0x29)
+    SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}, 0x25: {0x29}}
     for sp_ty, children in SUB_SPAWNS.items():
         if sp_ty in stage_types:
             stage_types |= children
@@ -355,7 +355,7 @@ def main():
     ENEMY_FRAMES = {
         0x00: 5, 0x01: 5, 0x02: 6, 0x03: 3, 0x04: 9, 0x05: 10, 0x06: 5,
         0x07: 6, 0x08: 9, 0x09: 5, 0x0B: 6, 0x0C: 6, 0x0D: 5, 0x0E: 5,
-        0x10: 8, 0x14: 5, 0x21: 5,
+        0x10: 8, 0x14: 5, 0x21: 5, 0x25: 17,
     }
     ENEMY_SHOTS = {
         0x01: (0,), 0x02: (0,), 0x03: (8,), 0x04: (0x0B,), 0x05: (2,),
@@ -425,6 +425,19 @@ def main():
                 if ty == 0x1B:
                     m.ram[b + 13], m.ram[b + 14] = 0x00, 0x80  # extended stem ($0238)
                 m.ram[b + 27] = orient
+                call_main_draw(m, drw, b)
+                collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+            for it in tc: counts[('c', it)] += 10
+            cells |= tc; tall_cells |= tt; wide_cells |= tw
+        elif ty == 0x29:
+            tc, tt, tw = set(), set(), set()
+            for phase in range(8):
+                for j in range(30): m.ram[b + j] = 0
+                m.ram[b] = 0x80
+                m.ram[b + 1] = ty
+                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
+                m.ram[b + 25] = phase * 2
                 call_main_draw(m, drw, b)
                 collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
             for it in tc: counts[('c', it)] += 10
@@ -503,7 +516,7 @@ def main():
         3: (0x06C0, 0x0000, 0x0710, 0x0080, 7),
         4: (0x0640, 0x0000, 0x06A0, 0x00C0, 9),
         5: (0x0000, 0x0600, 0x0080, 0x06A0, 11),
-        6: (0x0040, 0x0050, 0x0090, 0x00A0, 13),
+        6: (0x0100, 0x0000, 0x01B0, 0x00B0, 13),
         7: (0x0080, 0x0080, 0x00E8, 0x00B0, 14),
     }
     if stage in BOSS_ARENA:
@@ -595,12 +608,30 @@ def main():
         if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
     BOB_BUDGET = max(120000, 321000 - fixed_chip - 47000 - FLIP_CACHE_CHIP)
 
-    def build_bobs(alias_fy1=False, prune_dup_cols=False):
+    def build_bobs(alias_fy1=False, prune_dup_cols=False, split_asym_wide=False):
         bobs = []       # list of (piece_array)
         bob_index = {}  # (shape, bytes) -> bob_id
         by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
         by_tall = {}    # even_code -> list of (col, fx, fy, tx, ty, bob_id)
         by_wide = {}    # c0 -> list of (c1, col, fx, fy, tx, ty, bob_id)
+
+        eff_tall = set(tall_cells)
+        eff_wide = set(wide_cells)
+        if split_asym_wide:
+            # 3-column bosses pair (col1, col0) facing left and (col1, col2) facing right:
+            # those pairs are NOT horizontal mirrors of each other, doubling Chip RAM!
+            # Splitting unmirrored wide pairs into 16x32 tall bobs lets HFLIP_BIT share
+            # every column across L & R with 0.0% pixel loss (~35KB saved on Stage 8).
+            w_keys = {(c0, c1, fx, fy) for c0, c1, _, fx, fy in eff_wide}
+            kept_wide = set()
+            for item in eff_wide:
+                c0, c1, col, fx, fy = item
+                if (c1, c0, 1 - fx, fy) not in w_keys:
+                    eff_tall.add((c0, col, fx, fy))
+                    eff_tall.add((c1, col, fx, fy))
+                else:
+                    kept_wide.add(item)
+            eff_wide = kept_wide
 
         def add_bob_img(t, col, fx, fy, pre_flipped=False):
             if not pre_flipped:
@@ -644,7 +675,7 @@ def main():
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         t_res = {}
-        for cd, col, fx, fy in sorted(tall_cells, key=lambda it: (it[3], it[2], it)):
+        for cd, col, fx, fy in sorted(eff_tall, key=lambda it: (it[3], it[2], it)):
             if alias_fy1 and fy == 1 and (cd, fx, 0) in t_res:
                 tx, ty, bid = t_res[(cd, fx, 0)]
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
@@ -657,7 +688,7 @@ def main():
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         w_res = {}
-        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it[3], -counts.get(('w', it), 0), it)):
+        for c0, c1, col, fx, fy in sorted(eff_wide, key=lambda it: (it[4], it[3], -counts.get(('w', it), 0), it)):
             if prune_dup_cols and (c0, c1, fx, fy) in w_res:
                 tx, ty, bid = w_res[(c0, c1, fx, fy)]
                 by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
@@ -682,11 +713,13 @@ def main():
         bank_sz = sum((b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2 for b in bobs)
         return bobs, by_code, by_tall, by_wide, bank_sz
 
-    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False)
+    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False, True)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False, True)
+    if bank_sz > BOB_BUDGET:
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True)
 
     # Surgical budget fallback (only needed on Stage 8 Boss Rush if slightly over BOB_BUDGET):
     # Merge the most visually similar SAME-KIND enemy/boss animation frames on full untrimmed canvases

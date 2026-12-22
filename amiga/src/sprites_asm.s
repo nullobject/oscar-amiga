@@ -123,17 +123,18 @@ _sprites_build_live:
         cmp.w   #496,d3                 ; raw x1 - x0 == -16 (entry 0 left, entry 1 right)?
         bne.w   .try_fast_tall
 
-        ; Left-first pair (dx = -16): entry 0 is left (c1), entry 1 is right (c0), x_left = 240 - x0
+        ; Left-first pair (dx = -16): entry 0 is left (c1), entry 1 is right (c0).
+        ; Keep right half's d2 in d1 (never wraps in visible x_left = -31..+255!).
+        move.w  4(a3),d1                ; d1 = d2 of right half (entry 1)
         move.w  2(a3),d4                ; c0 (right half)
         move.w  2(a0),d3                ; c1 (left half)
-        move.w  #240,d1                 ; x_left bias (no -16)
         bra.s   .w_lookup
 
 .w_right_first:
-        ; Right-first pair (dx = +16): entry 0 is right (c0), entry 1 is left (c1), x_left = 240 - x0 - 16
+        ; Right-first pair (dx = +16): entry 0 is right (c0), entry 1 is left (c1).
+        move.w  d2,d1                   ; d1 = d2 of right half (entry 0)
         move.w  2(a0),d4                ; c0 (right half)
         move.w  2(a3),d3                ; c1 (left half)
-        move.w  #240-16,d1              ; x_left bias
 
 .w_lookup:
         ; Look up wide_ofs[c0 >> 1] at 6144(a2)
@@ -192,14 +193,17 @@ _sprites_build_live:
         move.l  (sp)+,a4                ; restore end_ptr immediately!
 
 .w_emit_a3:
-        ; Decode x0, y0 for the 32x32 pair (d1 = 240 or 224 depending on pair order!)
+        ; Decode x_left from right half's d2 (in d1): x_left = (240 - sign_ext9(d2_right)) - 16.
+        ; Using the right half avoids the 9-bit sign wrap at x_left = -16 (xraw = 256) where the
+        ; left half wraps off-screen (+496) while the right half is still visible at x = 0..15.
+        move.w  d1,d2
         and.w   #$01FF,d2
         btst    #8,d2
         beq.s   .wxpos
         sub.w   #$0200,d2
 .wxpos:
         neg.w   d2
-        add.w   d1,d2                   ; d2 = x_left
+        add.w   #240-16,d2              ; d2 = x_left
         cmp.w   #256,d2
         bge.s   .w_skip_pair
         cmp.w   #-32,d2

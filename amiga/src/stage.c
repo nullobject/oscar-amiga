@@ -24,7 +24,7 @@ uint16_t stage_bad_version, stage_want_version;
 
 #define PACK_MAGIC 0x4f534352 // 'OSCR'
 #define PACK_VERSION 2
-#define PACK_VERSION_LIVE_LZ 5 // live pack with byte-offset spr.lut v4 + baked front trailing row
+#define PACK_VERSION_LIVE_LZ 6 // live pack: spr.lut v4 + baked front trailing row + COLOR17..31 hw-sprite palette (white=31)
 #define PACK_SECTIONS_MAX 10
 
 #if defined(LIVE_GAME)

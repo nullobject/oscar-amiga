@@ -93,8 +93,10 @@ BLITGO          macro
         xdef    _buf_copy
         xdef    _blits_finish
         xdef    _bob_hflip_into
+        xdef    _hw_spr_promote
 
         xref    _scene_dropped
+        xref    _scene_hw_sprites
         xref    _front_row
         xref    _front_any
         xref    _front_solid
@@ -122,6 +124,9 @@ BUF_LINES       equ     32*16
         xdef    _front_last_col
         xdef    _front_row_bytes
         xdef    _line_off
+        xdef    _bob_hw_ok
+        xdef    _hw_pf_top
+        xdef    _hw_diw_left
 
         section vars,bss
 _bd_base:       ds.l    1
@@ -141,6 +146,9 @@ _bd_row0:       ds.w    1
 _front_last_col: ds.w   1
                 ds.w    1
 _line_off:      ds.l    BUF_LINES
+_bob_hw_ok:     ds.l    1
+_hw_pf_top:     ds.w    1
+_hw_diw_left:   ds.w    1
 
 V_BD_BASE          equ     _bd_base-_line_off
 V_BD_ORG_X         equ     _bd_org_x-_line_off
@@ -290,10 +298,24 @@ _bobs_draw:
         BLITGO  d1
         bra     .after_blit
 
-        ; Zero-Chip-RAM solid-white hit flash (arcade col 12 -> Amiga white index 1 = 0b00001):
-        ; Pass 1: D = ~A & C across all NB_BPP planes (clears bob silhouette to 0)
-        ; Pass 2: D =  A | C across plane 0 only (stamps silhouette in solid white index 1)
+        ; Zero-Chip-RAM solid-white hit flash (arcade col 12):
+        ; In 5bpp (live v6 packs), white is COLOR31 (0b11111) so a single 5-plane
+        ; D = A | C blit stamps solid white in half the blitter time.
+        ; In 4bpp, white is index 1 (0b00001): Pass 1 clears silhouette, Pass 2 sets plane 0.
 .flash: clr.w   BLTCON1(a5)
+        if      NB_BPP=5
+        or.w    #$0bfa,d3               ; A mask, C and D the buffer, D = A | C
+        move.w  d3,BLTCON0(a5)
+        move.w  d6,BLTALWM(a5)
+        move.l  d7,BLTCPT(a5)
+        move.l  d5,BLTAPT(a5)
+        move.l  d7,BLTDPT(a5)
+        move.w  d0,BLTCMOD(a5)
+        move.w  d4,BLTAMOD(a5)
+        move.w  d0,BLTDMOD(a5)
+        BLITGO  d1
+        bra     .after_blit
+        else
         move.w  d3,d2
         or.w    #$0b0a,d2               ; A mask, C and D the buffer, D = ~A & C
         move.w  d2,BLTCON0(a5)
@@ -313,13 +335,9 @@ _bobs_draw:
         add.w   #(NB_BPP-1)*BUF_STRIDE,d0
         move.w  BI_W(a1),d2
         add.w   d2,d2                   ; BI_W * 2 bytes per plane row
-        if      NB_BPP=5
-        lsl.w   #2,d2                   ; * 4 skipped mask planes
-        else
         move.w  d2,d6
         add.w   d2,d2
         add.w   d6,d2                   ; * 3 skipped mask planes (4bpp)
-        endc
         add.w   d2,d4
         or.w    #$0bfa,d3               ; A mask, C and D the buffer, D = A | C
 
@@ -332,6 +350,7 @@ _bobs_draw:
         move.w  d4,BLTAMOD(a5)
         move.w  d0,BLTDMOD(a5)
         BLITGO  d1
+        endc
 
 .after_blit:
 
@@ -898,6 +917,283 @@ _bob_hflip_into:
 .sl_done:
         move.w  d0,BI_SLACK(a1)
         movem.l (sp)+,d2-d7/a2-a4
+        rts
+
+; ------------------------------------------------------------------------------
+; Single-pass OCS 15-colour attached hardware sprite promoter & DMA builder.
+;   4 attached pairs (SPR0+1..SPR6+7), 64 words (128 B) per channel.
+HW_CHAN_WORDS   equ     64
+HW_CHAN_BYTES   equ     128
+HW_USABLE_WORDS equ     HW_CHAN_WORDS-2         ; reserve 2 words for (0,0) terminator
+
+; uint16_t hw_spr_promote(a0 = recs, d0.w = count, a1 = hw_buf, d1.w = cam_x, d2.w = cam_y)
+; Promotes eligible ww=1 COLOR17..31 bobs (not flashing, not touching front_any)
+; directly into the 4 attached OCS pairs in hw_buf, compacting remaining/overflow
+; bobs in-place in recs[], and zero-terminates all 8 channels.
+; Returns remaining Blitter bob count in d0.w.
+_hw_spr_promote:
+        movem.l d2-d7/a2-a6,-(sp)
+
+        ; Compute recs_end = recs + count * 6
+        move.w  d0,d3
+        add.w   d3,d3                   ; *2
+        move.w  d3,d4
+        add.w   d3,d3                   ; *4
+        add.w   d4,d3                   ; *6
+        lea     (a0,d3.w),a4            ; a4 = recs_end
+
+        ; Stack frame (60 bytes):
+        ;   0..31(sp)   pair_ptrs[4] = (ev_ptr.l, od_ptr.l)
+        ;   32..39(sp)  pair_vstop[4].w (init 0; vstart >= 36 so empty pairs always pass >)
+        ;   40..47(sp)  pair_rem[4].w   (init HW_USABLE_WORDS = 62)
+        ;   48(sp)      cam_x.w
+        ;   50(sp)      cam_y.w
+        ;   52(sp)      blt_n.w
+        ;   54(sp)      prom_n.w
+        ;   56(sp)      recs_end.l
+        move.l  a4,-(sp)                ; 56: recs_end
+        clr.l   -(sp)                   ; 52: blt_n=0, 54: prom_n=0
+        move.w  d2,-(sp)                ; 50: cam_y
+        move.w  d1,-(sp)                ; 48: cam_x
+        move.l  #(HW_USABLE_WORDS<<16)|HW_USABLE_WORDS,-(sp) ; 44..47: pair_rem[2..3]
+        move.l  #(HW_USABLE_WORDS<<16)|HW_USABLE_WORDS,-(sp) ; 40..43: pair_rem[0..1]
+        clr.l   -(sp)                   ; 36..39: pair_vstop[2..3] = 0
+        clr.l   -(sp)                   ; 32..35: pair_vstop[0..1] = 0
+        lea     7*HW_CHAN_BYTES(a1),a4
+        move.l  a4,-(sp)                ; 28: pair 3 odd
+        lea     -HW_CHAN_BYTES(a4),a4
+        move.l  a4,-(sp)                ; 24: pair 3 even
+        lea     -HW_CHAN_BYTES(a4),a4
+        move.l  a4,-(sp)                ; 20: pair 2 odd
+        lea     -HW_CHAN_BYTES(a4),a4
+        move.l  a4,-(sp)                ; 16: pair 2 even
+        lea     -HW_CHAN_BYTES(a4),a4
+        move.l  a4,-(sp)                ; 12: pair 1 odd
+        lea     -HW_CHAN_BYTES(a4),a4
+        move.l  a4,-(sp)                ;  8: pair 1 even
+        lea     -HW_CHAN_BYTES(a4),a4
+        move.l  a4,-(sp)                ;  4: pair 0 odd
+        move.l  a1,-(sp)                ;  0: pair 0 even
+
+        tst.w   d0
+        beq.w   .hp_term
+        move.l  _bob_hw_ok,d3
+        beq.w   .hp_pass_all
+        move.l  d3,a3                   ; a3 = bob_hw_ok[]
+        move.l  _bob_info,a2            ; a2 = bob_info[]
+        lea     _front_any,a5           ; a5 = front_any bitmap (16 B/row)
+        move.l  a0,a1                   ; a1 = compacted Blitter output ptr
+
+.hp_lp: cmpa.l  56(sp),a0
+        bhs.w   .hp_term
+        move.w  (a0)+,d4                ; d4 = bx
+        move.w  (a0)+,d5                ; d5 = by
+        move.w  (a0)+,d6                ; d6 = raw id
+        move.w  d6,d7
+        and.w   #$c000,d7               ; hit-flash or unresolved H-flip?
+        bne.w   .hp_blt
+        tst.b   (a3,d6.w)               ; bob_hw_ok[id]?
+        beq.w   .hp_blt
+
+        ; Screen visibility check
+        move.w  d4,d1
+        sub.w   48(sp),d1               ; d1 = sx = bx - cam_x
+        cmp.w   #-16,d1
+        ble.s   .hp_lp                  ; offscreen left -> drop
+        cmp.w   #256,d1
+        bge.s   .hp_lp                  ; offscreen right -> drop
+
+        move.w  d6,d7
+        lsl.w   #4,d7
+        lea     (a2,d7.w),a6            ; a6 = &bob_info[id]
+        move.w  BI_H(a6),d7             ; d7 = h
+        move.w  d5,d2
+        sub.w   50(sp),d2               ; d2 = sy = by - cam_y
+        cmp.w   #240,d2
+        bge.s   .hp_lp                  ; offscreen bottom -> drop
+        move.w  d2,d0
+        add.w   d7,d0
+        ble.s   .hp_lp                  ; offscreen top -> drop
+
+        ; Fast front_any check (world bx, by >= 0 for normal on-screen sprites; fallback if < 0)
+        tst.w   d4
+        bmi.w   .hp_blt
+        tst.w   d5
+        bmi.w   .hp_blt
+        move.w  d5,d0
+        and.w   #$fff0,d0               ; ty0 * 16 (since FRONT_ROWB = 16!)
+        lea     (a5,d0.w),a4            ; a4 = &front_any[ty0 * 16]
+        move.w  d5,d3
+        add.w   d7,d3
+        subq.w  #1,d3
+        and.w   #$fff0,d3               ; ty1 * 16
+        sub.w   d0,d3                   ; (ty1 - ty0) * 16 (0, 16, or 32)
+        lsr.w   #4,d3                   ; rows - 1 (0..2)
+
+        ; Clean fast 2-column front_any test (uses only d0, d3, d7, a4):
+        move.w  d4,d0
+        lsr.w   #4,d0                   ; tx0 = bx >> 4
+        move.w  d0,d7
+        lsr.w   #3,d7                   ; byte0 = tx0 >> 3
+        not.w   d0
+        and.w   #7,d0                   ; bit0 = 7 - (tx0 & 7)
+.ft_r1: btst    d0,(a4,d7.w)
+        bne.w   .hp_blt
+        move.w  d4,d0
+        and.w   #15,d0
+        beq.s   .ft_n1                  ; aligned to 16px tile -> only 1 column!
+        move.w  d4,d0
+        lsr.w   #4,d0
+        addq.w  #1,d0                   ; tx1 = tx0 + 1
+        move.w  d0,d7
+        lsr.w   #3,d7
+        not.w   d0
+        and.w   #7,d0
+        btst    d0,(a4,d7.w)
+        bne.w   .hp_blt
+        ; reload bit0/byte0 only if more rows
+        tst.w   d3
+        beq.s   .ft_dn
+        move.w  d4,d0
+        lsr.w   #4,d0
+        move.w  d0,d7
+        lsr.w   #3,d7
+        not.w   d0
+        and.w   #7,d0
+.ft_n1: lea     16(a4),a4
+        dbra    d3,.ft_r1
+.ft_dn:
+
+        ; Clip vertically to [_hw_pf_top, _hw_pf_top + 240]
+        moveq   #0,d7                   ; d7 = skip_top
+        tst.w   d2
+        bpl.s   .hc_nt
+        move.w  d2,d7
+        neg.w   d7
+.hc_nt: move.w  _hw_pf_top,d0
+        add.w   d2,d0                   ; d0 = pf_top + sy
+        move.w  d0,d2
+        add.w   d7,d2                   ; d2 = vstart = pf_top + sy + skip_top
+        add.w   BI_H(a6),d0             ; d0 = vstop = pf_top + sy + h
+        move.w  _hw_pf_top,d3
+        add.w   #240,d3
+        cmp.w   d3,d0
+        ble.s   .hc_nb
+        move.w  d3,d0
+.hc_nb: move.w  d0,d3
+        sub.w   d2,d3                   ; d3 = vis_h = vstop - vstart
+        ble.w   .hp_lp
+
+        ; need_w = 2 + vis_h * 2 -> try pairs 0..3 directly (1-pass!)
+        move.w  d3,-(sp)                ; save vis_h on stack (shifts sp by +2!)
+        add.w   d3,d3
+        addq.w  #2,d3                   ; d3 = need_w
+        moveq   #0,d6                   ; d6 = pair * 2 (0, 2, 4, 6)
+.pk_p:  cmp.w   34(sp,d6.w),d2          ; vstart > pair_vstop[p]? (32+2=34)
+        ble.s   .pk_np
+        cmp.w   42(sp,d6.w),d3          ; need_w <= pair_rem[p]? (40+2=42)
+        ble.s   .pk_ok
+.pk_np: addq.w  #2,d6
+        cmp.w   #8,d6
+        blt.s   .pk_p
+
+        ; Overflow: all 4 pairs busy at this scanline -> Blitter fallback
+        addq.l  #2,sp                   ; drop saved vis_h
+        move.w  -2(a0),d6               ; reload raw id (fast!)
+        bra.w   .hp_blt
+
+.pk_ok: ; Fits in pair p (d6 = p*2)! Update pair_vstop & pair_rem
+        move.w  d0,34(sp,d6.w)          ; pair_vstop[p] = vstop
+        sub.w   d3,42(sp,d6.w)          ; pair_rem[p] -= need_w
+
+        ; Compute OCS SPRxPOS (d4) & SPRxCTL (d5): hpos = _hw_diw_left + sx (d1)
+        add.w   _hw_diw_left,d1         ; d1 = hpos
+        move.w  d2,d4
+        lsl.w   #8,d4                   ; (vstart & $FF) << 8
+        move.w  d1,d3
+        lsr.w   #1,d3
+        and.w   #$00ff,d3
+        or.w    d3,d4                   ; d4 = wpos
+        move.w  d0,d5
+        lsl.w   #8,d5                   ; (vstop & $FF) << 8
+        btst    #8,d2
+        beq.s   .pk_n8s
+        or.w    #4,d5                   ; E8
+.pk_n8s:
+        btst    #8,d0
+        beq.s   .pk_n8e
+        or.w    #2,d5                   ; L8
+.pk_n8e:
+        and.w   #1,d1
+        or.w    d1,d5                   ; d5 = wctl (even)
+
+        ; Src img ptr = BI_IMG(a6) + skip_top * 10
+        move.l  BI_IMG(a6),a4
+        tst.w   d7
+        beq.s   .pk_ns
+        add.w   d7,d7                   ; *2
+        move.w  d7,d1
+        lsl.w   #2,d7                   ; *8
+        add.w   d1,d7                   ; *10
+        adda.w  d7,a4
+.pk_ns:
+        ; Emit header + vis_h rows straight into hw_buf even & odd channels!
+        move.w  (sp)+,d0                ; pop vis_h (sp back to base!)
+        lsl.w   #2,d6                   ; d6 = p * 8 (0, 8, 16, 24)
+        move.l  (sp,d6.w),a6            ; a6 = ev_ptr
+        move.l  4(sp,d6.w),d1           ; temp od_ptr
+        exg     a3,d1                   ; a3 = od_ptr, d1 = saved bob_hw_ok
+        move.w  d4,(a6)+
+        move.w  d5,(a6)+
+        move.w  d4,(a3)+
+        or.w    #$0080,d5               ; ATTACH bit (15-colour pair)
+        move.w  d5,(a3)+
+        subq.w  #1,d0
+.em_r:  move.l  (a4)+,(a6)+             ; plane 0 + plane 1 -> even sprite
+        move.l  (a4)+,(a3)+             ; plane 2 + plane 3 -> odd sprite
+        addq.l  #2,a4                   ; skip plane 4
+        dbra    d0,.em_r
+        move.l  a6,(sp,d6.w)
+        move.l  a3,4(sp,d6.w)
+        move.l  d1,a3                   ; restore bob_hw_ok
+        addq.w  #1,54(sp)               ; prom_n++
+        bra.w   .hp_lp
+
+.hp_blt:
+        move.w  d4,(a1)+
+        move.w  d5,(a1)+
+        move.w  d6,(a1)+
+        addq.w  #1,52(sp)               ; blt_n++
+        bra.w   .hp_lp
+
+.hp_pass_all:
+        move.w  d0,52(sp)
+
+.hp_term:
+        ; Zero-terminate all 8 sprite DMA channels
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        move.l  (sp)+,a4
+        clr.l   (a4)
+        lea     20(sp),sp               ; skip pair_vstop[4], pair_rem[4], cam_x, cam_y
+        move.w  (sp)+,d0                ; d0 = blt_n
+        moveq   #0,d1
+        move.w  (sp)+,d1                ; d1 = prom_n
+        add.l   d1,_scene_hw_sprites
+        addq.l  #4,sp                   ; skip recs_end
+        movem.l (sp)+,d2-d7/a2-a6
         rts
 
 bitrev_tab:

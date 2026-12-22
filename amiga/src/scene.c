@@ -105,6 +105,9 @@ void buf_copy(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d
 void blits_finish(void);
 void bob_hflip_into(__reg("a0") const struct BobInfo *src, __reg("a1") struct BobInfo *dst,
                     __reg("a2") uint8_t *chip_dst);
+uint16_t hw_spr_promote(__reg("a0") uint16_t *recs, __reg("d0") uint16_t count,
+                        __reg("a1") uint16_t *hw_buf, __reg("d1") int16_t cam_x,
+                        __reg("d2") int16_t cam_y);
 
 // These are defined in bobs.s, next to each other, so that it can reach them
 // all from one address register.
@@ -125,6 +128,7 @@ extern int16_t front_last_col;              // the map's last column
 extern int32_t front_row_bytes;             // bytes in a row of front_map
 // And these here.
 uint16_t scene_dropped;
+uint32_t scene_hw_sprites;
 // Front cells touched by this picture's bobs. front_map is the stage's front
 // ids, with FRONT_SOLID set where the whole tile is in front of the sprites. A
 // cell is marked there while it is on the list, so each is redrawn once.
@@ -161,7 +165,7 @@ static uint16_t column_rows;   // plane rows of a column that are kept up: all o
 static int32_t map_row_bytes;  // from a map cell to the one below
 static void *stage_mem; // bob_info (+ flip cache slots), flip_slot[], front_ptrs, and a byte per front id
 static uint32_t stage_mem_bytes;
-#define FLIP_POOL_BYTES (16U * 1024U)
+#define FLIP_POOL_BYTES (12U * 1024U)
 #define FLIP_SLOTS 36
 struct FlipSlot {
   int16_t owner;  // src bob id, or -1
@@ -176,6 +180,44 @@ static uint16_t flip_next_slot;
 static uint16_t flip_pool_ofs;
 static uint16_t flip_frame;
 static uint16_t flip_num_bobs;
+
+/* Double-buffered OCS hardware sprite DMA lists (4 attached 15-colour pairs = 8 channels).
+ * Any ww=1 5bpp bob whose non-zero pixels all lie in COLOR17..COLOR31 (plane4 == mask)
+ * and does not overlap a foreground mask tile is promoted to an OCS hardware sprite
+ * in bobs.s (hw_spr_filter / hw_spr_emit), eliminating its Blitter draw, erase, and scan_rect. */
+#define HW_SPR_CHANS 8
+#define HW_SPR_CHAN_WORDS 64
+#define HW_SPR_BUF_BYTES ((uint32_t)HW_SPR_CHANS * HW_SPR_CHAN_WORDS * 2U)
+
+extern uint8_t *bob_hw_ok;
+extern uint16_t hw_pf_top, hw_diw_left;
+
+static uint16_t *hw_spr_buf[2];
+static uint8_t hw_prepared;
+
+static void hw_spr_clear_buf(uint8_t idx) {
+  uint16_t *buf = hw_spr_buf[idx];
+  if (!buf) return;
+  for (short ch = 0; ch < HW_SPR_CHANS; ch++) {
+    buf[ch * HW_SPR_CHAN_WORDS] = 0;
+    buf[ch * HW_SPR_CHAN_WORDS + 1] = 0;
+  }
+}
+
+static bool bob_all_high_colors(const struct BobInfo *bi) {
+#if NB_BPP == 5
+  if (bi->w != 1 || bi->h == 0) return false;
+  const uint16_t *img = (const uint16_t *)bi->img;
+  const uint16_t *msk = (const uint16_t *)bi->msk;
+  for (uint16_t y = 0; y < bi->h; y++, img += 5, msk += 5) {
+    if (img[4] != msk[0]) return false;
+  }
+  return true;
+#else
+  (void)bi;
+  return false;
+#endif
+}
 static int16_t view_col, view_line; // first fetched column and first buffer line of the picture being drawn
 static uint16_t view_fine;
 uint32_t scene_front_blits;
@@ -315,9 +357,19 @@ static void buf_free(struct Buf *b) {
 bool scene_init(void) {
   for (short i = 0; i < BUF_LINES; i++) line_off[i] = (uint32_t)i * SCENE_LINE_BYTES;
   for (short i = 0; i < (short)sizeof front_ones; i++) front_ones[i] = 0xff;
+  hw_pf_top = PLAYFIELD_TOP;
+  hw_diw_left = DIW_LEFT - 1;
   bool ok = buf_alloc(&bufs[0]);
   ok = buf_alloc(&clean) && ok;
-  return buf_alloc(&bufs[1]) && ok;
+  ok = buf_alloc(&bufs[1]) && ok;
+  /* Optional 2 KB Chip RAM for double-buffered OCS hardware sprites */
+  hw_spr_buf[0] = AllocMem(HW_SPR_BUF_BYTES, MEMF_CHIP | MEMF_CLEAR);
+  hw_spr_buf[1] = hw_spr_buf[0] ? AllocMem(HW_SPR_BUF_BYTES, MEMF_CHIP | MEMF_CLEAR) : NULL;
+  if (!hw_spr_buf[1] && hw_spr_buf[0]) {
+    FreeMem(hw_spr_buf[0], HW_SPR_BUF_BYTES);
+    hw_spr_buf[0] = NULL;
+  }
+  return ok;
 }
 
 bool scene_init_flip_cache(void) {
@@ -328,6 +380,7 @@ bool scene_init_flip_cache(void) {
 static void stage_mem_free(void) {
   if (stage_mem) FreeMem(stage_mem, stage_mem_bytes);
   stage_mem = NULL;
+  bob_hw_ok = NULL;
   flip_slot = NULL;
   flip_next_slot = 0;
   flip_pool_ofs = 0;
@@ -351,6 +404,13 @@ static void flip_cache_reset(void) {
 }
 
 void scene_cleanup(void) {
+  copper_sprites_clear();
+  for (short i = 0; i < 2; i++) {
+    if (hw_spr_buf[i]) {
+      FreeMem(hw_spr_buf[i], HW_SPR_BUF_BYTES);
+      hw_spr_buf[i] = NULL;
+    }
+  }
   buf_free(&bufs[0]);
   buf_free(&bufs[1]);
   buf_free(&clean);
@@ -365,6 +425,9 @@ uint32_t scene_chip_bytes(void) { return BUF_BYTES * 3; }
 
 bool scene_stage(const struct Stage *s) {
   stage_mem_free();
+  copper_sprites_clear();
+  hw_spr_clear_buf(0);
+  hw_spr_clear_buf(1);
   stage = NULL;
   if (!s) return true;
   if (s->w > MAX_LEVEL_W || s->h > MAX_LEVEL_H) return false;
@@ -374,12 +437,13 @@ bool scene_stage(const struct Stage *s) {
   map_row_bytes = (int32_t)s->w * 2;
   uint16_t extra_slots = s->spr_lut ? FLIP_SLOTS : 0;
   uint32_t flip_map_bytes = s->spr_lut ? ((uint32_t)s->num_bobs * 2U) : 0;
+  uint32_t hw_ok_bytes = s->spr_lut ? (((uint32_t)(s->num_bobs + extra_slots) + 3U) & ~3U) : 0;
   if (s->spr_lut && !flip_pool) {
     flip_pool = AllocMem(FLIP_POOL_BYTES, MEMF_CHIP);
     if (!flip_pool) return false;
   }
   stage_mem_bytes = (uint32_t)(s->num_bobs + extra_slots) * sizeof(struct BobInfo) +
-                    flip_map_bytes + (uint32_t)s->num_front * sizeof(struct FrontPtrs) + s->num_front;
+                    flip_map_bytes + hw_ok_bytes + (uint32_t)s->num_front * sizeof(struct FrontPtrs) + s->num_front;
   stage_mem = AllocMem(stage_mem_bytes, MEMF_PUBLIC | MEMF_CLEAR);
   if (!stage_mem) return false;
   stage = s;
@@ -389,6 +453,8 @@ bool scene_stage(const struct Stage *s) {
     flip_slot = (int16_t *)after_bi;
     flip_num_bobs = s->num_bobs;
     after_bi += flip_map_bytes;
+    bob_hw_ok = after_bi;
+    after_bi += hw_ok_bytes;
     flip_cache_reset();
   }
   front_ptrs = (struct FrontPtrs *)after_bi;
@@ -396,6 +462,7 @@ bool scene_stage(const struct Stage *s) {
   uint8_t *solid = (uint8_t *)(front_ptrs + s->num_front); // front ids whose mask is the whole tile
   front_last_col = (int16_t)(s->w - 1);
   front_row_bytes = (int32_t)s->w * 2;
+  hw_prepared = 0;
 
   for (short i = 0; i < (short)s->num_bobs; i++) {
     struct BobInfo *bi = &bob_info[i];
@@ -408,6 +475,7 @@ bool scene_stage(const struct Stage *s) {
     for (short y = 0; y < (short)bi->h; y++) last |= *(const uint16_t *)(bi->msk + (uint32_t)y * bi->row_bytes + (bi->w - 1) * 2);
     bi->slack = 0;
     while (bi->slack < 15 && !(last & (1 << bi->slack))) bi->slack++;
+    if (bob_hw_ok) bob_hw_ok[i] = bob_all_high_colors(bi) ? 1 : 0;
   }
   for (short i = 0; i <= (short)s->h; i++) front_row[i] = front_map + (uint32_t)i * s->w;
   for (short i = 0; i < (short)s->num_front; i++) {
@@ -438,6 +506,7 @@ bool scene_stage(const struct Stage *s) {
 
 void scene_begin(int16_t cam_x, int16_t cam_y) {
   struct Buf *b = &bufs[back];
+  if (!hw_prepared) hw_spr_clear_buf(back);
   view_col = (int16_t)(((cam_x + 15) >> 4) - 1); // the fetch starts one word early
   view_line = ring ? (int16_t)(cam_y & (RING_LINES - 1)) : cam_y;
   view_fine = (uint16_t)((16 - (cam_x & 15)) & 15);
@@ -532,6 +601,7 @@ static uint16_t flip_resolve_one(uint16_t src_id, uint16_t stamp, uint8_t *waite
   }
   uint16_t new_cid = (uint16_t)(flip_num_bobs + slot);
   bob_hflip_into(sbi, &bob_info[new_cid], flip_pool + ofs);
+  if (bob_hw_ok) bob_hw_ok[new_cid] = bob_hw_ok[src_id];
   flip_slot[src_id] = (int16_t)new_cid;
   flip_meta[slot].owner = (int16_t)src_id;
   flip_meta[slot].off = ofs;
@@ -543,30 +613,43 @@ static uint16_t flip_resolve_one(uint16_t src_id, uint16_t stamp, uint8_t *waite
   return new_cid;
 }
 
+static void resolve_hflips(uint16_t *rw, uint16_t count) {
+  if (!flip_pool || !flip_slot || count == 0) return;
+  uint16_t stamp = ++flip_frame;
+  if (stamp == 0) {
+    for (uint16_t s = 0; s < FLIP_SLOTS; s++) flip_meta[s].stamp = 0;
+    stamp = flip_frame = 1;
+  }
+  uint8_t waited_blits = 0;
+  for (uint16_t i = 0; i < count; i++) {
+    uint16_t raw = rw[i * 3 + 2];
+    if (!(raw & 0x4000)) continue;
+    uint16_t use_id = flip_resolve_one((uint16_t)(raw & 0x3FFF), stamp, &waited_blits);
+    rw[i * 3 + 2] = (uint16_t)(use_id | (raw & 0x8000));
+  }
+}
+
+uint16_t scene_prepare_bobs(uint16_t *records, uint16_t count, int16_t cam_x, int16_t cam_y) {
+  hw_prepared = 1;
+#if !defined(NO_HWSPR)
+  if (hw_spr_buf[back] && bob_hw_ok) {
+    return hw_spr_promote(records, count, hw_spr_buf[back], cam_x, cam_y);
+  }
+#endif
+  hw_spr_clear_buf(back);
+  return count;
+}
+
 void scene_bobs(const uint16_t *records, uint16_t count) {
   uint32_t t = clock_tick();
-  if (flip_pool && flip_slot && count > 0) {
-    /* Resolve any H-flip bob IDs (bit 14 set) in a single pass via the 16 KB
-     * ring-buffered Chip-RAM cache (evicts only oldest overlapping bytes). */
-    uint16_t *rw = (uint16_t *)records;
-    uint16_t stamp = ++flip_frame;
-    if (stamp == 0) {
-      for (uint16_t s = 0; s < FLIP_SLOTS; s++) flip_meta[s].stamp = 0;
-      stamp = flip_frame = 1;
+  resolve_hflips((uint16_t *)records, count);
+  if (count > 0) {
+    for (; count > 16; count -= 16, records += 16 * 3) {
+      bobs_draw(records, 16);
+      clock_tick();
     }
-    uint8_t waited_blits = 0;
-    for (uint16_t i = 0; i < count; i++) {
-      uint16_t raw = rw[i * 3 + 2];
-      if (!(raw & 0x4000)) continue;
-      uint16_t use_id = flip_resolve_one((uint16_t)(raw & 0x3FFF), stamp, &waited_blits);
-      rw[i * 3 + 2] = (uint16_t)(use_id | (raw & 0x8000));
-    }
+    bobs_draw(records, count);
   }
-  for (; count > 16; count -= 16, records += 16 * 3) {
-    bobs_draw(records, 16);
-    clock_tick();
-  }
-  bobs_draw(records, count);
   PHASE(2, t);
 }
 
@@ -575,6 +658,7 @@ void scene_end(void) {
   b->rect_top = bd_rect;
   uint32_t t = clock_tick();
   front_draw(front_list, front_next);
+  hw_prepared = 0;
   blits_finish();
   PHASE(3, t);
   scene_front_blits += (uint16_t)(front_next - front_list);
@@ -588,11 +672,21 @@ void scene_flip(void) {
     c[2] = (uint16_t)p;
   }
   cop_playfield[REGION_BPLCON1] = (uint16_t)(view_fine | (view_fine << 4));
+  if (hw_spr_buf[back] && cop_sprpt) {
+    uint16_t *sp = cop_sprpt;
+    uint32_t sb = (uint32_t)hw_spr_buf[back];
+    for (short ch = 0; ch < HW_SPR_CHANS; ch++, sp += 4, sb += HW_SPR_CHAN_WORDS * 2U) {
+      sp[0] = (uint16_t)(sb >> 16);
+      sp[2] = (uint16_t)sb;
+    }
+  }
   back ^= 1;
 }
 
 uint8_t *scene_overlay_begin(void) {
   blit_wait();
+  copper_sprites_clear();
+  hw_spr_clear_buf(back);
   struct Buf *b = &bufs[back];
   uint32_t *p = (uint32_t *)buf_addr(b, 0, -1);
   uint32_t longs = ((uint32_t)SCREEN_HEIGHT * SCENE_LINE_BYTES) >> 2;

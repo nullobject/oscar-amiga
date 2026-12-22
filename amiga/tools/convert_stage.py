@@ -39,6 +39,7 @@ res = pickle.load(open(palpkl, 'rb'))
 blob = res[stage]['state'] if state in ('pkl', '-') else open(state, 'rb').read()
 m.restore(blob); m.dsw1 = 0xBF
 frames = []
+spr_obs = {}  # (code, col, tall) -> count of 16px-wide sprite appearances for OCS hw-sprite palette ordering
 for i in range(NFRAMES):
     if INPUT == 'play':
         if stage >= 5:
@@ -48,6 +49,32 @@ for i in range(NFRAMES):
         m.in0 = 0xFF ^ bits
     m.run_frame()
     if i % 34 == 33: frames.append(m.frame_rgb()[0][HUD_TOP:HUD_BOTTOM])
+    if NCOL == 32 and (i & 3) == 0:
+        sb = m.sprbuf
+        lim = min(m.ram[0x40], 256) if m.ram[0x40] else 256
+        si = 0
+        while si < lim:
+            w0, w1, w2 = struct.unpack('>3H', sb[si * 8:si * 8 + 6])
+            if not (w0 & 0x8000):
+                si += 1; continue
+            hw = (w0 >> 9) & 15
+            col = (w2 >> 12) & 15
+            if col != 12:
+                if hw == 0:
+                    k = (w1 & 0x7FF, col, False)
+                    spr_obs[k] = spr_obs.get(k, 0) + 1
+                elif hw == 4:
+                    # Skip 32x32 horizontal pairs; count 16x32 tall sprites
+                    is_pair = False
+                    if si + 1 < lim:
+                        nw0, nw1, nw2 = struct.unpack('>3H', sb[(si + 1) * 8:(si + 1) * 8 + 6])
+                        if nw0 == w0 and ((nw2 ^ w2) & 0xF000) == 0 and ((nw2 - w2) & 0x1FF) in (16, 496):
+                            is_pair = True
+                    if is_pair:
+                        si += 2; continue
+                    k = (w1 & 0x7FE, col, True)
+                    spr_obs[k] = spr_obs.get(k, 0) + 1
+            si += 1
 big = Image.fromarray(np.concatenate(frames, axis=0), 'RGB')
 q = big.quantize(colors=NCOL - 1, method=Image.MEDIANCUT, kmeans=4, dither=Image.NONE)
 pal = np.array(q.getpalette()[:(NCOL - 1) * 3], np.float32).reshape(NCOL - 1, 3)
@@ -62,6 +89,55 @@ src_rgb = np.stack([dac(raw & 15), dac((raw >> 4) & 15), dac((raw >> 8) & 15)], 
 wts = np.array([0.30, 0.59, 0.11], np.float32)
 d = (((src_rgb[:, None, :] - amiga_rgb[None, 1:, :]) ** 2) * wts).sum(axis=2)
 remap = d.argmin(axis=1) + 1            # arcade palette entry (0..511) -> Amiga colour 1..31
+
+# 2b. For 32-colour (5bpp) mode, permute indices 1..31 (lossless for the 5bpp playfield!)
+#     so the 15 colours that cover the most 16px-wide projectiles/sparks/sprites land in
+#     COLOR17..COLOR31 (OCS attached hardware sprite palette) with brightest white at COLOR31
+#     (which also turns bobs.s hit-flash into a single 5-plane $0BFA blit!).
+if NCOL == 32:
+    # Seed projectile/enemy-shot/spark codes with extra weight so bullets & sparks always fit
+    proj_codes = (set(range(0x9E, 0xB3)) | set(range(0xC4, 0xC8)) | {0x1B2, 0x1B3, 0x240, 0x241} |
+                  set(range(0x64, 0x6C)) | set(range(0x100, 0x104)) | set(range(0x392, 0x397)))
+    for code in proj_codes:
+        for col in (0, 1, 2, 3, 4):
+            k = (code, col, False)
+            if k in spr_obs:
+                spr_obs[k] *= 10
+    for code in (0x222, 0x23E, 0x2AE, 0x2FE):
+        spr_obs[(code, 0, True)] = spr_obs.get((code, 0, True), 0) * 10 + 50
+    w1_sets = []
+    for (code, col, tall), cnt in spr_obs.items():
+        if tall:
+            raw_px = np.concatenate([m.sprites[code % 2048], m.sprites[(code + 1) % 2048]], axis=0)
+        else:
+            raw_px = m.sprites[code % 2048]
+        nz = raw_px[raw_px != 0]
+        if nz.size == 0:
+            continue
+        cs = set(int(remap[col * 16 + int(p)]) for p in np.unique(nz))
+        if cs:
+            w1_sets.append((cnt, cs))
+    # Brightest colour goes to index 31 (white hit-flash + inside COLOR17..31)
+    luma = (amiga_rgb[1:32] * wts).sum(axis=1)
+    white_idx = int(np.argmax(luma)) + 1
+    chosen = set(range(1, 32))
+    while len(chosen) > 15:
+        best_c, best_loss = None, 10 ** 18
+        for c in list(chosen):
+            if c == white_idx:
+                continue
+            loss = sum(cnt for cnt, cs in w1_sets if cs <= chosen and c in cs)
+            if loss < best_loss:
+                best_loss = loss; best_c = c
+        chosen.remove(best_c)
+    rest = [c for c in range(1, 32) if c not in chosen]
+    hw14 = [c for c in range(1, 32) if c in chosen and c != white_idx]
+    order = [0] + rest + hw14 + [white_idx]
+    assert len(order) == 32 and len(set(order)) == 32
+    amiga = [amiga[idx] for idx in order]
+    amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga[:NCOL]], np.float32)
+    d = (((src_rgb[:, None, :] - amiga_rgb[None, 1:, :]) ** 2) * wts).sum(axis=2)
+    remap = d.argmin(axis=1) + 1
 
 # 3. map
 base = (stage // 2) * 0x4000 + (stage & 1) * 0x2000

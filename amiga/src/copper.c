@@ -6,7 +6,8 @@
 
 #define COP_WORDS 256
 static __chip uint16_t list[COP_WORDS];
-uint16_t *cop_playfield, *cop_hud;
+uint16_t *cop_playfield, *cop_hud, *cop_sprpt;
+#define SPR_NULL (&list[COP_WORDS - 2])
 
 static uint16_t *c;
 static bool past_255; // the copper has already waited beyond line 255
@@ -43,14 +44,33 @@ void copper_palette(const uint16_t *palette) {
   for (short i = 0; i < 32; i++, p += 2) *p = palette[i];
 }
 
+void copper_sprites_clear(void) {
+  if (!cop_sprpt) return;
+  uint32_t np = (uint32_t)SPR_NULL;
+  uint16_t hi = (uint16_t)(np >> 16), lo = (uint16_t)np;
+  uint16_t *p = cop_sprpt;
+  for (short i = 0; i < 8; i++, p += 4) {
+    p[0] = hi;
+    p[2] = lo;
+  }
+}
+
 void copper_init(void) {
   c = list;
   past_255 = false;
+  list[COP_WORDS - 2] = 0;
+  list[COP_WORDS - 1] = 0;
   move(0x08e, (uint16_t)((DISPLAY_TOP << 8) | DIW_LEFT));
   move(0x090, (uint16_t)(((DISPLAY_BOTTOM & 0xff) << 8) | ((DIW_LEFT + SCREEN_WIDTH) & 0xff)));
   move(0x092, DDFSTRT_VALUE);
   move(0x094, DDFSTOP_VALUE);
-  move(0x104, 0);
+  move(0x104, 0); // BPLCON2=0: all OCS sprites (0..7) in front of playfield
+  cop_sprpt = c + 1;
+  uint32_t np = (uint32_t)SPR_NULL;
+  for (short i = 0; i < 8; i++) {
+    move((uint16_t)(0x120 + i * 4), (uint16_t)(np >> 16));
+    move((uint16_t)(0x122 + i * 4), (uint16_t)np);
+  }
   const uint16_t playfield_modulo = SCENE_LINE_BYTES - FETCH_BYTES; // interleaved line minus the fetch
   const uint16_t playfield_con0 = (NB_BPP << 12) | 0x0200;
 #if defined(NOHUD)

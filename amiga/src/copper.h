@@ -61,11 +61,14 @@
 
 extern uint16_t *cop_playfield; // the playfield's region
 extern uint16_t *cop_hud;       // the HUD's (NULL with -DNOHUD)
+extern uint16_t *cop_sprpt;     // SPR0PTH value word (SPRkPTH at k*4, SPRkPTL at k*4+2)
 
 /** Builds the list. Every colour starts black. */
 void copper_init(void);
 /** Sets the playfield's 32 colours. */
 void copper_palette(const uint16_t *palette);
+/** Points all 8 OCS hardware sprite channels at a null terminator. */
+void copper_sprites_clear(void);
 /** The list, for COP1LC. */
 uint16_t *copper_list(void);
 

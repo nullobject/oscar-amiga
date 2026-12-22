@@ -233,8 +233,8 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
     if os.path.exists(pak_path):
         pak = open(pak_path, 'rb').read(60)
         _, pver, _, pw, ph, _, pnf, pnb, _ = struct.unpack('>IHHHHHHHH', pak[:20])
-        if pver != 5:
-            failures.append(f'Pack version mismatch: got v{pver}, expected v5 (run make live-assets)')
+        if pver != 6:
+            failures.append(f'Pack version mismatch: got v{pver}, expected v6 (run make live-assets)')
         psizes = struct.unpack('>10I', pak[20:60])
         p_any = sum(psizes[:7]) + (0 if psizes[1] >= pw * (ph + 1) * 2 else pw * 2)
         p_chip = sum(psizes[7:])

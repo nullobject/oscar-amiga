@@ -215,7 +215,7 @@ static uint8_t pending_stage_clear;
 
 static void shutdown_display(struct View *old_view, uint16_t old_dma) {
   audio_cleanup();
-  custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
+  custom.dmacon = DMAF_RASTER | DMAF_SPRITE | DMAF_COPPER | DMAF_BLITTER;
   custom.dmacon = DMAF_SETCLR | old_dma;
   WaitBlit();
   DisownBlitter();
@@ -346,7 +346,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
     scene_flip();
   }
   wait_line(DISPLAY_TOP - 16);
-  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+  custom.dmacon = DMAF_SETCLR | DMAF_RASTER | DMAF_SPRITE;
   wait_line(SYNC_LINE);
   clock_tick();
   *flipped_out = clock_tick();
@@ -578,9 +578,10 @@ int main(void) {
     cam_y = (int16_t)(oscar_scroll_y + 8);
     uint32_t td2 = clock_tick();
     uint16_t nbobs = sprites_build_live(stage.spr_lut, oscar_ram + 0x3000, oscar_ram[0x40], cam_x, cam_y);
+    uint16_t blt_bobs = scene_prepare_bobs(live_recs, nbobs, cam_x, cam_y);
     uint32_t td_conv = clock_tick();
     scene_begin(cam_x, cam_y);
-    scene_bobs(live_recs, nbobs);
+    scene_bobs(live_recs, blt_bobs);
     scene_end();
     blit_wait();
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
@@ -703,9 +704,10 @@ int main(void) {
   extern uint32_t sprites_missing;
   FILE *out = fopen("play_result.txt", "w");
   if (out) {
-    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu dropped %u audio_triggers %lu\n",
+    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu hw_sprites %lu missing_sprites %lu dropped %u audio_triggers %lu\n",
             (unsigned long)pictures, (unsigned long)tick, (unsigned long)bobs_sum,
-            (unsigned long)sprites_missing, (unsigned)scene_dropped, (unsigned long)audio_triggers);
+            (unsigned long)scene_hw_sprites, (unsigned long)sprites_missing,
+            (unsigned)scene_dropped, (unsigned long)audio_triggers);
     fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu vbl_frames %lu\n",
             (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3],
             (unsigned long)vbl_sum);

@@ -19,6 +19,7 @@ extern uint32_t scene_front_blits; // front cells redrawn so far
 #define SCENE_PHASES 4
 extern uint16_t scene_phase[SCENE_PHASES];
 extern uint16_t scene_dropped; // bobs skipped for want of rect slots
+extern uint32_t scene_hw_sprites; // bobs promoted to OCS hardware sprites so far
 
 /** Allocates the display buffers. */
 bool scene_init(void);
@@ -34,6 +35,10 @@ void scene_cleanup(void);
 bool scene_stage(const struct Stage *stage);
 /** Chip RAM taken by the display buffers. */
 uint32_t scene_chip_bytes(void);
+/** Pre-resolves runtime H-flips and promotes eligible 16px-wide bobs to OCS
+ *  hardware sprites before scene_begin() so VBlank #1 belongs 100% to the Blitter.
+ *  Returns the remaining Blitter bob count (compacted in-place in @p records). */
+uint16_t scene_prepare_bobs(uint16_t *records, uint16_t count, int16_t cam_x, int16_t cam_y);
 /** Starts a frame in the back buffer for the camera: removes that buffer's old
  *  bobs and brings in the tile columns and rows it needs. */
 void scene_begin(int16_t cam_x, int16_t cam_y);

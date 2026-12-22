@@ -197,11 +197,16 @@ def main():
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
         if pat == 3:
-            # Capture PCU helper dying/spawning animation (B385: 0x5E..0x63) & helper shot explosions (0xB4..0xC2)
+            # Capture PCU helper dying/spawning animation (B385: 0x5E..0x63) & vertical missile (0x3F UP/DOWN)
             for cd in range(0x5E, 0x64):
                 if m.sprites[cd].any():
                     cells.add((cd, 0, 0, 0)); counts[('c', (cd, 0, 0, 0))] += 10
                     codes_by_col.add((cd, 0))
+            if m.sprites[0x3F].any():
+                # 0x3F = vertical ground-crawling missile: dir=3 -> fy=0 (UP), dir=4 -> fy=1 (DOWN)
+                for fy_m in (0, 1):
+                    cells.add((0x3F, 0, 0, fy_m)); counts[('c', (0x3F, 0, 0, fy_m))] += 10
+                codes_by_col.add((0x3F, 0))
             m.ram[0x9F] |= 0x40
             m.ram[0x162] |= 0x40
             for i in range(40):
@@ -448,7 +453,7 @@ def main():
 
         c_res = {}
         for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, it)):
-            if alias_fy1 and fy == 1 and (cd, fx, 0) in c_res:
+            if alias_fy1 and fy == 1 and cd != 0x3F and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue

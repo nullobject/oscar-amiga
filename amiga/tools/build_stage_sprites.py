@@ -221,7 +221,7 @@ def main():
     sub_syms = {s.name: a for a, s in spaces['sub'].items()}
     smem = D.build(romdir, 'sub')
     stage_types = set()
-    first_fl = {}
+    fls_by_ty = {}
     strips = smem.w(sub_syms['spawn_lists'] + 2 * stage)
     for strip in range(8):
         p = smem.w(strips + 2 * strip)
@@ -229,7 +229,7 @@ def main():
             for k in range(smem.b(p)):
                 fl, ty = smem.b(p + 3 + 4 * k), smem.b(p + 4 + 4 * k)
                 stage_types.add(ty & 0x7F)
-                first_fl.setdefault(ty & 0x7F, fl)
+                fls_by_ty.setdefault(ty & 0x7F, set()).add(fl)
     # Also include spawn_timed enemy types for this stage (sub D_D91F / D_D9AF)
     timed_tbl = smem.w(0xD91F + 2 * stage)
     for i in range(16):
@@ -255,36 +255,45 @@ def main():
     enemy_dir10_c, enemy_dir10_t, enemy_dir10_w = set(), set(), set()
     for ty in sorted(stage_types):
         if ty >= 44: continue
-        # Live run of enemy type facing BOTH right (dir_bit=0x00) and left (dir_bit=0x10), centered on-screen!
-        fl_base = first_fl.get(ty, 0x80)
-        for dir_bit in (0x00, 0x10):
-            m.restore(blob); m.dsw1 = 0xBF
-            b = 0x02D6 + 30 * 16
-            for j in range(30): m.ram[b + j] = 0
-            fl = (fl_base & 0xE0) | dir_bit | 0x80
-            m.ram[b] = fl; m.ram[b + 1] = ty; m.ram[b + 2] = fl_base & 0x0F
-            y = ((m.ram[0x1E] << 8) | m.ram[0x1F])
-            sx_cur = (m.ram[0x87] << 8) | m.ram[0x88]
-            x = sx_cur + (160 if dir_bit == 0x00 else 96)
-            m.ram[b + 3], m.ram[b + 4] = (y >> 8) & 255, y & 255
-            m.ram[b + 6], m.ram[b + 7] = (x >> 8) & 255, x & 255
-            if dir_bit == 0x10:
-                tc, tt, tw = set(), set(), set()
-                for i in range(80):
-                    m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
-                    m.run_frame()
-                    collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
-                nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
-                if ty in GIANT_BOSSES:
-                    boss_dir10_c |= nc; boss_dir10_t |= nt; boss_dir10_w |= nw
+        # Live run of enemy type with player centered at sx+128 and enemy spawned on BOTH sides
+        # (right/left, plus above/below for wall guns & ceiling turrets) across all stage fl variants!
+        ty_fls = sorted(fls_by_ty.get(ty, {0x80}))
+        for fl_idx, fl_base in enumerate(ty_fls):
+            # Primary fl gets all 4 quadrants (right, left, above-right, below-left); extra fls get right & left
+            spawns = [(+64, 0, 0x00), (-64, 0, 0x10), (+48, -48, 0x00), (-48, +48, 0x10)] if fl_idx == 0 else [(+64, 0, 0x00), (-64, 0, 0x10)]
+            for dx_e, dy_e, dir_b in spawns:
+                m.restore(blob); m.dsw1 = 0xBF
+                for j in range(16): m.ram[0x02D6 + 30 * j] = 0
+                sx_cur = (m.ram[0x87] << 8) | m.ram[0x88]
+                px_c = sx_cur + 128
+                py_c = (m.ram[0x1E] << 8) | m.ram[0x1F]
+                m.ram[0x21], m.ram[0x22] = (px_c >> 8) & 255, px_c & 255
+                b = 0x02D6 + 30 * 15
+                for j in range(30): m.ram[b + j] = 0
+                fl = (fl_base & 0xE0) | dir_b | 0x80
+                m.ram[b] = fl; m.ram[b + 1] = ty; m.ram[b + 2] = fl_base & 0x0F
+                ex = px_c + dx_e
+                ey = max(16, py_c + dy_e)
+                m.ram[b + 3], m.ram[b + 4] = (ey >> 8) & 255, ey & 255
+                m.ram[b + 6], m.ram[b + 7] = (ex >> 8) & 255, ex & 255
+                nfr = 60 if fl_idx == 0 and dy_e == 0 else 45
+                if dir_b == 0x10:
+                    tc, tt, tw = set(), set(), set()
+                    for i in range(nfr):
+                        m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
+                        m.run_frame()
+                        collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+                    nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
+                    if ty in GIANT_BOSSES:
+                        boss_dir10_c |= nc; boss_dir10_t |= nt; boss_dir10_w |= nw
+                    else:
+                        enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
+                    cells |= tc; tall_cells |= tt; wide_cells |= tw
                 else:
-                    enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
-                cells |= tc; tall_cells |= tt; wide_cells |= tw
-            else:
-                for i in range(80):
-                    m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
-                    m.run_frame()
-                    collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+                    for i in range(nfr):
+                        m.in0 = 0xFF ^ (0x10 if i % 12 < 4 else 0)
+                        m.run_frame()
+                        collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
         # Dying anim of enemy type
         m.restore(blob); m.dsw1 = 0xBF
         b = 0x02D6 + 30 * 16
@@ -466,13 +475,12 @@ def main():
         t_alias_set = (boss_dir10_t if alias_boss_dir10 else set()) | (enemy_dir10_t if alias_enemy_dir10 else set())
         w_alias_set = (boss_dir10_w if alias_boss_dir10 else set()) | (enemy_dir10_w if alias_enemy_dir10 else set())
         if alias_enemy_dir10:
-            # Also allow aliasing enemy fx=1 sprites seen during pat 0 if still over 1 MB Chip budget
-            # (never touches player 0x00..0xFF, weapons/PCU 0x1B0..0x1BF / 0x240..0x27F, or player armor/hurt 0x4B0..0x59F)
-            def is_pure_enemy(cd):
-                return (0x100 <= cd < 0x1B0) or (0x1C0 <= cd < 0x240) or (0x280 <= cd < 0x4B0) or (cd >= 0x5A0)
-            c_alias_set |= {it for it in cells if it[2] == 1 and is_pure_enemy(it[0])}
-            t_alias_set |= {it for it in tall_cells if it[2] == 1 and is_pure_enemy(it[0])}
-            w_alias_set |= {it for it in wide_cells if it[3] == 1 and is_pure_enemy(it[0])}
+            # Also allow aliasing LARGE (wide/tall, never 16x16 wall guns!) enemy fx=1 sprites seen during pat 0
+            # if still over 1 MB Chip budget (never touches player, weapons/PCU, wall guns, or player armor/hurt)
+            def is_large_enemy(cd):
+                return (0x120 <= cd < 0x1B0) or (0x1C0 <= cd < 0x220) or (0x280 <= cd < 0x4B0) or (cd >= 0x5A0)
+            t_alias_set |= {it for it in tall_cells if it[2] == 1 and is_large_enemy(it[0])}
+            w_alias_set |= {it for it in wide_cells if it[3] == 1 and is_large_enemy(it[0])}
 
         c_res = {}
         for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, it)):

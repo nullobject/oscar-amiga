@@ -13,12 +13,14 @@
 
         xdef    _oscar_rd_a0_m
         xdef    _oscar_rd_a0_s
+        xdef    _rd_rom_page
         xdef    _oscar_daa
         xdef    _oscar_sprite_dma
         xdef    _oscar_push_sound
         xdef    _oscar_set_bank
         xdef    _oscar_sub_phase1
         xdef    _oscar_sub_phase2
+        xdef    _oscar_sub_both
         xdef    _oscar_sub_command
         xdef    _oscar_main_irq
         xdef    _oscar_vblank_hook
@@ -133,6 +135,7 @@ _oscar_daa:
 ; Skipped if _oscar_skip_sprdma != 0 (tick 1) or _oscar_live_nocopy != 0 (live play reads $3000 directly).
 ; Preserves all 6809 registers and CCR.
 ; ------------------------------------------------------------------
+        ifnd    LIVE_GAME
 _oscar_sprite_dma:
         move.w  sr,-(sp)
         tst.b   _oscar_skip_sprdma
@@ -149,6 +152,10 @@ _oscar_sprite_dma:
 .sd_done:
         move.w  (sp)+,ccr
         rts
+        else
+_oscar_sprite_dma:
+        rts
+        endc
 
 ; ------------------------------------------------------------------
 ; SOUND_LATCH ($3D80): store d2.b in _oscar_last_sound and push into
@@ -222,6 +229,22 @@ _load_sub_bases:
 ; ------------------------------------------------------------------
 ; Sub CPU synchronous invocations from main CPU
 ; ------------------------------------------------------------------
+_oscar_sub_both:
+        move.w  sr,-(sp)
+        movem.l d0-d7/a0-a3/a5-a6,-(sp)
+        tst.w   _oscar_idle_sub_override
+        bmi.s   .sb_no_ov
+        move.b  _oscar_idle_sub_override+1,$1D(a4)
+.sb_no_ov:
+        bsr.s   _load_sub_bases
+        jsr     _oscar_s_phase1
+        lea     $0FFF(a4),a3
+        move.w  #$0F7F,d5
+        jsr     _oscar_s_phase2
+        movem.l (sp)+,d0-d7/a0-a3/a5-a6
+        move.w  (sp)+,ccr
+        rts
+
 _oscar_sub_phase1:
         move.w  sr,-(sp)
         movem.l d0-d7/a0-a3/a5-a6,-(sp)
@@ -229,7 +252,7 @@ _oscar_sub_phase1:
         bmi.s   .sp1_no_ov
         move.b  _oscar_idle_sub_override+1,$1D(a4)
 .sp1_no_ov:
-        bsr.s   _load_sub_bases
+        bsr     _load_sub_bases
         jsr     _oscar_s_phase1
         movem.l (sp)+,d0-d7/a0-a3/a5-a6
         move.w  (sp)+,ccr
@@ -238,7 +261,7 @@ _oscar_sub_phase1:
 _oscar_sub_phase2:
         move.w  sr,-(sp)
         movem.l d0-d7/a0-a3/a5-a6,-(sp)
-        bsr.s   _load_sub_bases
+        bsr     _load_sub_bases
         jsr     _oscar_s_phase2
         movem.l (sp)+,d0-d7/a0-a3/a5-a6
         move.w  (sp)+,ccr
@@ -247,7 +270,7 @@ _oscar_sub_phase2:
 _oscar_sub_command:
         move.w  sr,-(sp)
         movem.l d0-d7/a0-a3/a5-a6,-(sp)
-        bsr.s   _load_sub_bases
+        bsr     _load_sub_bases
         move.b  $11(a4),d0              ; A = sub_cmd (expected by irq_command!)
         jsr     _oscar_s_irq_command
         movem.l (sp)+,d0-d7/a0-a3/a5-a6
@@ -361,11 +384,13 @@ _oscar_stage_advance_c:
         section bss,bss
         cnop    0,4
         xdef    _oscar_ram
-        xdef    _oscar_sprbuf
 _oscar_ram:
         ds.b    16384                   ; $0000-$3FFF
+        ifnd    LIVE_GAME
+        xdef    _oscar_sprbuf
 _oscar_sprbuf:
-        ds.b    2048                    ; latched $3000-$37FF
+        ds.b    2048                    ; latched $3000-$37FF (verify harness only)
+        endc
 
         section data,data
         cnop    0,4

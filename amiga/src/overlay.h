@@ -19,4 +19,7 @@ void overlay_draw_stage_clear(uint8_t stage_num, uint32_t score_bcd);
 /** Draws the full-screen Game Over banner and flips it. */
 void overlay_draw_game_over(uint32_t score_bcd, uint32_t hi_bcd);
 
+/** Draws a full-screen "INSERT DISK X" prompt (for single-drive floppy play). */
+void overlay_draw_insert_disk(uint8_t disk_num);
+
 #endif

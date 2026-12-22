@@ -452,9 +452,9 @@ def main():
     for fn in ('stage.bank', 'front.bank'):
         fp = os.path.join(outdir, fn)
         if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
-    BOB_BUDGET = max(120000, 330000 - fixed_chip - 46000)
+    BOB_BUDGET = max(120000, 321000 - fixed_chip - 47000)
 
-    def build_bobs(alias_fy1=False, alias_boss_dir10=False, alias_enemy_dir10=False):
+    def build_bobs(alias_fy1=False, alias_boss_dir10=False, alias_enemy_dir10=False, alias_enemy_cells=False, prune_dup_cols=False):
         bobs = []       # list of (piece_array)
         bob_index = {}  # (shape, bytes) -> bob_id
         by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
@@ -485,15 +485,26 @@ def main():
         t_alias_set = (boss_dir10_t if alias_boss_dir10 else set()) | (enemy_dir10_t if alias_enemy_dir10 else set())
         w_alias_set = (boss_dir10_w if alias_boss_dir10 else set()) | (enemy_dir10_w if alias_enemy_dir10 else set())
         if alias_enemy_dir10:
-            # Also allow aliasing LARGE (wide/tall, never 16x16 wall guns!) enemy fx=1 sprites seen during pat 0
-            # if still over 1 MB Chip budget (never touches player, weapons/PCU, wall guns, or player armor/hurt)
+            # Also allow aliasing LARGE (32x32 wide / 16x32 tall, never 16x16 wall guns!) enemy fx=1 sprites
+            # if still over 1 MB Chip budget (never touches player 0x00..0xFF, weapons, wall guns, or armor/hurt 0x4B0..0x59F)
             def is_large_enemy(cd):
-                return (0x120 <= cd < 0x1B0) or (0x1C0 <= cd < 0x220) or (0x280 <= cd < 0x4B0) or (cd >= 0x5A0)
+                return (0x120 <= cd < 0x4B0) or (cd >= 0x5A0)
             t_alias_set |= {it for it in tall_cells if it[2] == 1 and is_large_enemy(it[0])}
             w_alias_set |= {it for it in wide_cells if it[3] == 1 and is_large_enemy(it[0])}
+        if alias_enemy_cells:
+            # Last resort for Stage 5/8 2-drive floppy 1 MB Chip budget: also alias 16x16 enemy fx=1
+            # (never touches player 0x00..0xFF, weapons, wall guns 0x238..0x23F, or armor/hurt 0x4B0..0x59F)
+            c_alias_set |= {it for it in cells if it[2] == 1 and ((0x120 <= it[0] < 0x238) or (0x240 <= it[0] < 0x4B0) or it[0] >= 0x5A0)}
+            # Also allow aliasing secondary enemy wide/tall colour variants (same code, same fx, fy=0)
+            t_alias_set |= {it for it in tall_cells if it[2] == 1 and (0x100 <= it[0] < 0x4B0 or it[0] >= 0x5A0)}
+            w_alias_set |= {it for it in wide_cells if it[3] == 1 and (0x100 <= it[0] < 0x4B0 or it[0] >= 0x5A0)}
 
         c_res = {}
-        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, it)):
+        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, -counts.get(('c', it), 0), it)):
+            if prune_dup_cols and (cd, fx, fy) in c_res:
+                tx, ty, bid = c_res[(cd, fx, fy)]
+                by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
+                continue
             if alias_fy1 and fy == 1 and cd != 0x3F and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
@@ -526,7 +537,11 @@ def main():
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         w_res = {}
-        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it in w_alias_set, it)):
+        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it in w_alias_set, -counts.get(('w', it), 0), it)):
+            if prune_dup_cols and (c0, c1, fx, fy) in w_res:
+                tx, ty, bid = w_res[(c0, c1, fx, fy)]
+                by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
+                continue
             if alias_fy1 and fy == 1 and (c0, c1, fx, 0) in w_res:
                 tx, ty, bid = w_res[(c0, c1, fx, 0)]
                 by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
@@ -553,13 +568,81 @@ def main():
         bank_sz = sum((b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2 for b in bobs)
         return bobs, by_code, by_tall, by_wide, bank_sz
 
-    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False, False)
+    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False, False, False, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False, False)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False, False, False, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, False)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, False, False, True)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True, False, True)
+    if bank_sz > BOB_BUDGET:
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True, True, True)
+
+    # Final surgical fallback (Stage 5 & Stage 8 on 2-drive 1 MB Chip-only floppy):
+    # If still slightly over BOB_BUDGET, merge the most visually similar same-width enemy/boss
+    # bobs (never touching player < 0x100, weapons, wall guns 0x238..0x23F, or armor 0x4B0..0x59F)
+    # until bank_sz <= BOB_BUDGET. Guarantees 0 missing sprites and minimal visual impact.
+    if bank_sz > BOB_BUDGET:
+        protected = set()
+        for cd, lst in by_code.items():
+            if cd < 0x100 or (0x238 <= cd <= 0x23F) or (0x4B0 <= cd < 0x5A0):
+                for *_, bid in lst: protected.add(bid)
+        for cd, lst in by_tall.items():
+            if cd < 0x100 or (0x4B0 <= cd < 0x5A0):
+                for *_, bid in lst: protected.add(bid)
+        for c0, lst in by_wide.items():
+            if c0 < 0x100 or (0x4B0 <= c0 < 0x5A0):
+                for *_, bid in lst: protected.add(bid)
+
+        def bob_bytes(b):
+            return (b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2
+
+        # Group mergeable enemy bobs by width (16px vs 32px) and pick closest-pixel pairs
+        remap = {i: i for i in range(len(bobs))}
+        alive = [i for i in range(len(bobs)) if i not in protected]
+        # Prefer merging 32px wide bobs first (~1.2 KB saved per merge -> ~10 merges suffices!)
+        pairs = []
+        for idx_i, a in enumerate(alive):
+            ba = bobs[a]
+            ha, wa = ba.shape
+            for b in alive[idx_i + 1:]:
+                bb = bobs[b]
+                hb, wb = bb.shape
+                if wa != wb or abs(ha - hb) > 4:
+                    continue
+                mh = min(ha, hb)
+                diff = int(np.count_nonzero(ba[:mh] != bb[:mh])) + abs(ha - hb) * wa
+                pairs.append((diff, -bob_bytes(bb), a, b))
+        pairs.sort()
+        removed = set()
+        for diff, _, a, b in pairs:
+            if bank_sz <= BOB_BUDGET:
+                break
+            while remap[a] != a: a = remap[a]
+            while remap[b] != b: b = remap[b]
+            if a == b or a in removed or b in removed:
+                continue
+            # Keep the taller bob as survivor so nothing clips, drop the other
+            keep, drop = (a, b) if bobs[a].shape[0] >= bobs[b].shape[0] else (b, a)
+            remap[drop] = keep
+            removed.add(drop)
+            bank_sz -= bob_bytes(bobs[drop])
+
+        if removed:
+            # Compact bob list and rewrite IDs in by_code / by_tall / by_wide
+            new_bobs = []
+            old_to_new = {}
+            for i in range(len(bobs)):
+                if i not in removed:
+                    old_to_new[i] = len(new_bobs)
+                    new_bobs.append(bobs[i])
+            def resolve(bid):
+                while remap[bid] != bid: bid = remap[bid]
+                return old_to_new[bid]
+            by_code = {k: [(col, fx, fy, tx, ty, resolve(bid)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_code.items()}
+            by_tall = {k: [(col, fx, fy, tx, ty, resolve(bid)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_tall.items()}
+            by_wide = {k: [(c1, col, fx, fy, tx, ty, resolve(bid)) for c1, col, fx, fy, tx, ty, bid in lst] for k, lst in by_wide.items()}
+            bobs = new_bobs
 
     # Encode bobs.bank and bobs.tab (supports both ww=1 and ww=2!)
     bank = bytearray(); tab = bytearray()

@@ -98,7 +98,7 @@ run-adf: adf
 
 # ---- Live playable Stage 1 build (transcoded 6809->68000 logic + live sprites + controls) ----
 PLAY_EXE = build/oscar-play
-PLAY_OBJ = build/play_main.o build/live_stage.o build/sprites_asm.o build/audio.o build/overlay.o \
+PLAY_OBJ = build/play_main.o build/live_stage.o build/lzss_asm.o build/sprites_asm.o build/audio.o build/overlay.o \
            build/scene.o build/blit.o build/copper.o build/hud.o \
            build/bobs.o build/hudcell.o build/assets.o \
            build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o
@@ -113,7 +113,7 @@ build/trans/game_sub.o: build/trans/game_sub.s
 	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
 
 build/trans/game_rt.o: src/game_rt.s
-	vasmm68k_mot -quiet -nosym -Fhunk -o $@ $<
+	vasmm68k_mot -quiet -nosym -DLIVE_GAME=1 -Fhunk -o $@ $<
 
 build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
@@ -121,13 +121,19 @@ build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
-build/audio.o: src/audio.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
+build/bgm_data.h: tools/extract_bgm.py ../roms/ed12
+	cd .. && $(PY) amiga/tools/extract_bgm.py roms/ed12 amiga/build/bgm_data.h
+
+build/audio.o: src/audio.c $(wildcard src/*.h) build/config.h build/hudfont.h build/bgm_data.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/overlay.o: src/overlay.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/sprites_asm.o: src/sprites_asm.s
+	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
+
+build/lzss_asm.o: src/lzss_asm.s
 	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
 
 $(PLAY_EXE): $(PLAY_OBJ)
@@ -157,7 +163,29 @@ run-play: play
 	echo sys:oscar-play > build/s/startup-sequence
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
 
-clean:
-	rm -f build/*.o $(EXE) $(PLAY_EXE) $(ADF)
+# Two-disk bootable OFS floppy set for oscar-play (LZSS-compressed live1..8.pak):
+#   Disk 1 (Oscar1): Boot + oscar-play + Stages 1-4 (~745K)
+#   Disk 2 (Oscar2): Stages 5-8 (~515K)
+PLAY_ADF1 = build/oscar-play-disk1.adf
+PLAY_ADF2 = build/oscar-play-disk2.adf
+adf-play: play
+	rm -f $(PLAY_ADF1) $(PLAY_ADF2)
+	mkdir -p build/s
+	echo sys:oscar-play > build/s/startup-sequence
+	xdftool $(PLAY_ADF1) create + format "Oscar1" ofs + boot install
+	xdftool $(PLAY_ADF1) write $(PLAY_EXE) oscar-play
+	xdftool $(PLAY_ADF1) makedir s
+	xdftool $(PLAY_ADF1) write build/s/startup-sequence s/startup-sequence
+	for n in 1 2 3 4; do xdftool $(PLAY_ADF1) write build/live$$n.pak live$$n.pak || exit 1; done
+	xdftool $(PLAY_ADF1) info
+	xdftool $(PLAY_ADF2) create + format "Oscar2" ofs
+	for n in 5 6 7 8; do xdftool $(PLAY_ADF2) write build/live$$n.pak live$$n.pak || exit 1; done
+	xdftool $(PLAY_ADF2) info
 
-.PHONY: all run clean assets adf run-adf play run-play live-assets
+run-adf-play: adf-play
+	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(PLAY_ADF1) --floppy_drive_1=$(PLAY_ADF2) --floppy_drive_speed=100 --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
+
+clean:
+	rm -f build/*.o $(EXE) $(PLAY_EXE) $(ADF) $(PLAY_ADF1) $(PLAY_ADF2)
+
+.PHONY: all run clean assets adf run-adf play run-play live-assets adf-play run-adf-play

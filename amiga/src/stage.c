@@ -7,6 +7,7 @@
 #include <hardware/dmabits.h>
 #include <hardware/intbits.h>
 #include <libraries/dos.h>
+#include <libraries/dosextens.h>
 
 #include "blit.h"
 #include "common.h"
@@ -19,7 +20,12 @@ extern struct Custom custom;
 #define PACK_MAGIC 0x4f534352 // 'OSCR'
 #define PACK_VERSION 2
 #define PACK_VERSION_LIVE 3
+#define PACK_VERSION_LIVE_LZ 4
 #define PACK_SECTIONS_MAX 10
+
+#if defined(LIVE_GAME)
+extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint32_t dst_len);
+#endif
 struct PackHeaderCommon {
   uint32_t magic;
   uint16_t version, bpp;
@@ -63,44 +69,88 @@ void stage_unload(struct Stage *stage) {
 
 /* Reads pack stage<number>.pak (or live<number>.pak when LIVE_GAME is defined) into @p stage. */
 static bool stage_read(struct Stage *stage, uint16_t number) {
-#if defined(LIVE_GAME)
-  static char name[] = "live0.pak";
-  const short digit = 4;
-#else
-  static char name[] = "stage0.pak";
-  const short digit = 5;
-#endif
   struct PackHeaderCommon head;
   uint32_t sizes[PACK_SECTIONS_MAX];
+  uint32_t comp[2] = {0, 0};
   if (number < 1 || number > 9) return false;
-  name[digit] = (char)('0' + number);
+#if defined(LIVE_GAME)
+  static char name_cur[] = "live0.pak";
+  static char name_df1[] = "df1:live0.pak";
+  static char name_vol[] = "Oscar1:live0.pak";
+  char d = (char)('0' + number);
+  name_cur[4] = d;
+  name_df1[8] = d;
+  name_vol[5] = (number <= 4) ? '1' : '2';
+  name_vol[11] = d;
+  /* Suppress Kickstart's invisible disk requester while probing drives/volumes */
+  struct Process *pr = (struct Process *)FindTask(NULL);
+  APTR old_win = pr ? pr->pr_WindowPtr : NULL;
+  if (pr) pr->pr_WindowPtr = (APTR)-1;
+  BPTR file = Open((STRPTR)name_cur, MODE_OLDFILE);
+  if (!file) file = Open((STRPTR)name_df1, MODE_OLDFILE);
+  if (!file) file = Open((STRPTR)name_vol, MODE_OLDFILE);
+  if (pr) pr->pr_WindowPtr = old_win;
+#else
+  static char name[] = "stage0.pak";
+  name[5] = (char)('0' + number);
   BPTR file = Open((STRPTR)name, MODE_OLDFILE);
+#endif
   if (!file) return false;
   bool ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC &&
-            (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE) &&
+            (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ) &&
             head.bpp == NB_BPP && head.number == number;
-  short n_any = (head.version == PACK_VERSION_LIVE) ? 7 : 5;
-  short n_sec = (head.version == PACK_VERSION_LIVE) ? 10 : 8;
+  bool is_live = (head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ);
+  short n_any = is_live ? 7 : 5;
+  short n_sec = is_live ? 10 : 8;
   if (ok) ok = Read(file, sizes, (LONG)(n_sec * 4)) == (LONG)(n_sec * 4);
+  if (ok && head.version == PACK_VERSION_LIVE_LZ) {
+    ok = Read(file, comp, 8) == 8;
+  }
   uint32_t front_pad = (uint32_t)head.w * 2;
   if (ok) {
-    stage->any_bytes = front_pad;
+    uint32_t raw_any = 0;
     stage->chip_bytes = 0;
-    for (short i = 0; i < n_sec; i++) *(i < n_any ? &stage->any_bytes : &stage->chip_bytes) += sizes[i];
+    for (short i = 0; i < n_sec; i++) *(i < n_any ? &raw_any : &stage->chip_bytes) += sizes[i];
+    stage->any_bytes = raw_any + front_pad;
     // The graphics first: they are the big piece, and the lists then fit in
     // whatever holes there are. Reserve one zeroed row right after stage.front
     // so scene_stage() can reuse it in-place as front_map (~8 KB RAM saved).
     stage->chip_mem = AllocMem(stage->chip_bytes, MEMF_CHIP);
     stage->any_mem = AllocMem(stage->any_bytes, MEMF_PUBLIC);
+    ok = stage->any_mem && stage->chip_mem;
     uint32_t pre = sizes[0] + sizes[1];
-    uint32_t post = stage->any_bytes - pre - front_pad;
-    ok = stage->any_mem && stage->chip_mem &&
-         Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
-         Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post &&
-         Read(file, stage->chip_mem, (LONG)stage->chip_bytes) == (LONG)stage->chip_bytes;
+    uint32_t post = raw_any - pre;
+#if defined(LIVE_GAME)
+    if (ok && comp[0]) {
+      uint8_t *dst = (uint8_t *)stage->any_mem;
+      uint8_t *csrc = dst + (raw_any - comp[0]);
+      ok = Read(file, csrc, (LONG)comp[0]) == (LONG)comp[0];
+      if (ok) {
+        lzss_decompress(csrc, dst, raw_any);
+        /* Shift sections after stage.front forward by front_pad and zero the trailing row */
+        for (uint32_t k = post; k > 0; k--) dst[pre + front_pad + k - 1] = dst[pre + k - 1];
+        for (uint32_t k = 0; k < front_pad; k++) dst[pre + k] = 0;
+      }
+    } else
+#endif
     if (ok) {
-      uint8_t *z = (uint8_t *)stage->any_mem + pre;
-      for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+      ok = Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
+           Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post;
+      if (ok) {
+        uint8_t *z = (uint8_t *)stage->any_mem + pre;
+        for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+      }
+    }
+#if defined(LIVE_GAME)
+    if (ok && comp[1]) {
+      uint8_t *dst = (uint8_t *)stage->chip_mem;
+      uint8_t *csrc = dst + (stage->chip_bytes - comp[1]);
+      ok = Read(file, csrc, (LONG)comp[1]) == (LONG)comp[1];
+      if (ok) lzss_decompress(csrc, dst, stage->chip_bytes);
+    } else
+#endif
+    if (ok) {
+      ok = Read(file, stage->chip_mem, (LONG)stage->chip_bytes) == (LONG)stage->chip_bytes;
     }
   }
   Close(file);
@@ -124,7 +174,7 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   stage->front_tab = (const uint16_t *)part[2];
   stage->bobs_tab = (const struct BobDef *)part[3];
   stage->pal = (const uint16_t *)part[4];
-  if (head.version == PACK_VERSION_LIVE) {
+  if (is_live) {
     stage->spr_lut = (const uint16_t *)part[5];
     stage->rom_bank = part[6];
     stage->tile_bank = part[7];

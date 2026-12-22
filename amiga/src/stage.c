@@ -130,7 +130,7 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   if (ok && head.version == PACK_VERSION_LIVE_LZ) {
     ok = Read(file, comp, 8) == 8;
   }
-  uint32_t front_pad = (uint32_t)head.w * 2;
+  uint32_t front_pad = (sizes[1] >= (uint32_t)head.w * (head.h + 1) * 2) ? 0 : (uint32_t)head.w * 2;
   if (ok) {
     uint32_t raw_any = 0;
     stage->chip_bytes = 0;
@@ -151,18 +151,24 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
       ok = Read(file, csrc, (LONG)comp[0]) == (LONG)comp[0];
       if (ok) {
         lzss_decompress(csrc, dst, raw_any);
-        /* Shift sections after stage.front forward by front_pad and zero the trailing row */
-        for (uint32_t k = post; k > 0; k--) dst[pre + front_pad + k - 1] = dst[pre + k - 1];
-        for (uint32_t k = 0; k < front_pad; k++) dst[pre + k] = 0;
+        if (front_pad) {
+          /* Legacy packs without baked trailing row: shift sections after stage.front */
+          for (uint32_t k = post; k > 0; k--) dst[pre + front_pad + k - 1] = dst[pre + k - 1];
+          for (uint32_t k = 0; k < front_pad; k++) dst[pre + k] = 0;
+        }
       }
     } else
 #endif
     if (ok) {
-      ok = Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
-           Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post;
-      if (ok) {
-        uint8_t *z = (uint8_t *)stage->any_mem + pre;
-        for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+      if (front_pad) {
+        ok = Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
+             Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post;
+        if (ok) {
+          uint8_t *z = (uint8_t *)stage->any_mem + pre;
+          for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+        }
+      } else {
+        ok = Read(file, stage->any_mem, (LONG)raw_any) == (LONG)raw_any;
       }
     }
 #if defined(LIVE_GAME)

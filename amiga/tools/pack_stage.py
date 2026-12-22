@@ -41,7 +41,7 @@ live = os.path.exists(os.path.join(src, 'spr.lut'))
 number = st['stage'] + 1
 read = lambda names: [open(os.path.join(src, n), 'rb').read() for n in names]
 
-def lzss_compress(data: bytes, tail_lit: int = 0) -> bytes:
+def lzss_compress(data: bytes, tail_lit: int = 0, leave_tail_match: bool = False) -> bytes:
     """12-bit distance (1..4096), 4-bit length (3..18) byte-flagged LZSS matching src/lzss_asm.s."""
     n = len(data)
     match_end = max(0, n - tail_lit)
@@ -69,6 +69,10 @@ def lzss_compress(data: bytes, tail_lit: int = 0) -> bytes:
                         if l > best_len:
                             best_len = l; best_dist = dist
                             if l == max_l: break
+            if leave_tail_match and best_len > 3 and 0 < n - (i + best_len) < 3:
+                trim = 3 - (n - (i + best_len))
+                if best_len - trim >= 3:
+                    best_len -= trim
             if best_len >= 3:
                 flags |= (1 << bit)
                 code = (((best_dist - 1) & 0xFFF) << 4) | (best_len - 3)
@@ -127,18 +131,20 @@ if live:
     sp = json.load(open(os.path.join(src, 'spr.json')))
     parts = read(ANY + CHIP)
     assert all(len(p) % 2 == 0 for p in parts)
+    # Bake the zeroed trailing row into stage.front (compresses to ~10B in LZSS
+    # and eliminates the 35 KB runtime shift in stage.c).
+    parts[1] = parts[1] + bytes(st['w'] * 2)
     raw_any = b''.join(parts[:len(ANY)])
     raw_chip = b''.join(parts[len(ANY):])
-    c_any = lzss_compress(raw_any)
-    if not lzss_verify_inplace(c_any, raw_any):
-        c_any = lzss_compress(raw_any, tail_lit=64)
-    c_chip = lzss_compress(raw_chip)
-    if not lzss_verify_inplace(c_chip, raw_chip):
-        c_chip = lzss_compress(raw_chip, tail_lit=64)
-    use_any = lzss_verify_inplace(c_any, raw_any)
-    use_chip = lzss_verify_inplace(c_chip, raw_chip)
-    pay_any = c_any if use_any else raw_any
-    pay_chip = c_chip if use_chip else raw_chip
+    def compress_inplace(raw: bytes):
+        for tl, ltm in ((0, False), (0, True), (64, False), (64, True)):
+            c = lzss_compress(raw, tail_lit=tl, leave_tail_match=ltm)
+            if lzss_verify_inplace(c, raw):
+                return c, True
+        return raw, False
+    pay_any, use_any = compress_inplace(raw_any)
+    pay_chip, use_chip = compress_inplace(raw_chip)
+    c_any, c_chip = pay_any, pay_chip
     head = b'OSCR' + struct.pack('>8H', 4, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], sp['bobs'], number)
     head += struct.pack('>10I', *[len(p) for p in parts])
     head += struct.pack('>2I', len(c_any) if use_any else 0, len(c_chip) if use_chip else 0)
@@ -160,6 +166,9 @@ else:
     assert os.path.basename(out) == 'stage%d.pak' % number, 'the engine looks for stage%d.pak' % number
     parts = read(ANY + CHIP)
     assert all(len(p) % 2 == 0 for p in parts)
+    # Bake the zeroed trailing row into stage.front (compresses to ~10B in LZSS
+    # and eliminates the 35 KB runtime shift in stage.c).
+    parts[1] = parts[1] + bytes(st['w'] * 2)
     head = b'OSCR' + struct.pack('>8H', 2, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], rp['bobs'], number)
     head += struct.pack('>8I', *[len(p) for p in parts])
     open(out, 'wb').write(head + b''.join(parts))

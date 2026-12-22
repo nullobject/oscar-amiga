@@ -510,8 +510,10 @@ def main():
 
     # 6. Convert each 16x16 cell, 16x32 tall pair, and 32x32 wide pair to Amiga bobs.
     #    Deduplicate horizontal mirrors via HFLIP_BIT (0x4000) in spr.lut, resolved at runtime
-    #    by scene.c's 20 KB Chip-RAM H-flip cache (bob_hflip_into in bobs.s). This cuts bobs.bank
-    #    nearly in half so Stages 1-7 need ZERO pixel merges and 100% exact sprites!
+    #    by scene.c's 16 KB Chip-RAM H-flip cache (bob_hflip_into in bobs.s). After budget-fitting,
+    #    hot H-flip bobs are pre-baked directly into bobs.bank up to BOB_BUDGET so Stages 1-7
+    #    rarely hit the runtime cache, and non-HFLIP bobs are horizontally left-aligned (tx in
+    #    spr.lut) to maximize BI_SLACK and drop trailing blitter words!
     #    Check 1 MB Chip-only floppy budget (~337.5KB free after display/HUD/audio, minus
     #    16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~4.5KB DOS/OFS headroom = 259.6KB total chip).
     FLIP_CACHE_CHIP = 16 * 1024
@@ -768,6 +770,92 @@ def main():
             by_wide = {k: [(c1, col, fx, fy, *resolve(bid, tx, ty)) for c1, col, fx, fy, tx, ty, bid in lst] for k, lst in by_wide.items()}
             bobs = new_bobs
 
+    # 6b. Pre-bake hottest HFLIP_BIT bobs into unused stage Chip RAM budget so busy combat
+    #     rarely triggers runtime CPU H-flips (keeps >= 6 KB safety headroom below BOB_BUDGET).
+    prebaked_n = 0
+    PREBAKE_BUDGET = BOB_BUDGET - 6144
+    if bank_sz < PREBAKE_BUDGET:
+        hflip_weight = Counter()
+        for cd, lst in by_code.items():
+            for col, fx, fy, tx, ty, bid in lst:
+                if bid & HFLIP_BIT:
+                    raw = bid & 0x3FFF
+                    w = max(1, counts.get(('c', (cd, col, fx, fy)), 1))
+                    hflip_weight[raw] += w + (100000 if cd < 0xC0 else 0)
+        for cd, lst in by_tall.items():
+            for col, fx, fy, tx, ty, bid in lst:
+                if bid & HFLIP_BIT:
+                    raw = bid & 0x3FFF
+                    w = max(1, counts.get(('t', (cd, col, fx, fy)), 1)) * 2
+                    hflip_weight[raw] += w + (100000 if cd < 0xC0 else 0)
+        for c0, lst in by_wide.items():
+            for c1, col, fx, fy, tx, ty, bid in lst:
+                if bid & HFLIP_BIT:
+                    raw = bid & 0x3FFF
+                    w = max(1, counts.get(('w', (c0, c1, col, fx, fy)), 1)) * 4
+                    hflip_weight[raw] += w + (100000 if (c0 < 0xC0 or c1 < 0xC0) else 0)
+        materialized = {}
+        for raw, _ in hflip_weight.most_common():
+            src_b = bobs[raw]
+            cost = (src_b.shape[1] // 16) * 2 * BPP * src_b.shape[0] * 2 + 18
+            if bank_sz + cost > PREBAKE_BUDGET:
+                continue
+            materialized[raw] = len(bobs)
+            bobs.append(src_b[:, ::-1].copy())
+            bank_sz += cost
+            prebaked_n += 1
+        if materialized:
+            def unflip_bid(bid):
+                if bid & HFLIP_BIT:
+                    raw = bid & 0x3FFF
+                    if raw in materialized:
+                        return materialized[raw]
+                return bid
+            by_code = {k: [(col, fx, fy, tx, ty, unflip_bid(bid)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_code.items()}
+            by_tall = {k: [(col, fx, fy, tx, ty, unflip_bid(bid)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_tall.items()}
+            by_wide = {k: [(c1, col, fx, fy, tx, ty, unflip_bid(bid)) for c1, col, fx, fy, tx, ty, bid in lst] for k, lst in by_wide.items()}
+
+    # 6c. Horizontally left-align (and shrink 32px -> 16px when possible) all bobs NOT
+    #     referenced by any remaining HFLIP_BIT entry, maximizing BI_SLACK so shifted blits
+    #     drop the extra trailing word (33-50% fewer blitter words!).
+    hflip_refs = set()
+    for lst in by_code.values():
+        for _, _, _, _, _, bid in lst:
+            if bid & HFLIP_BIT: hflip_refs.add(bid & 0x3FFF)
+    for lst in by_tall.values():
+        for _, _, _, _, _, bid in lst:
+            if bid & HFLIP_BIT: hflip_refs.add(bid & 0x3FFF)
+    for lst in by_wide.values():
+        for _, _, _, _, _, _, bid in lst:
+            if bid & HFLIP_BIT: hflip_refs.add(bid & 0x3FFF)
+    dx_by_bob = {}
+    for bid in range(len(bobs)):
+        if bid in hflip_refs:
+            continue
+        b = bobs[bid]
+        xs = np.nonzero(b.any(axis=0))[0]
+        if len(xs) == 0:
+            continue
+        x0, x1 = int(xs[0]), int(xs[-1])
+        dx = min(x0, 15)
+        new_w = 16 if (x1 - dx < 16) else 32
+        if dx > 0 or new_w < b.shape[1]:
+            trimmed = np.zeros((b.shape[0], new_w), np.uint8)
+            span = min(b.shape[1] - dx, new_w)
+            trimmed[:, :span] = b[:, dx:dx + span]
+            bobs[bid] = trimmed
+            dx_by_bob[bid] = dx
+    if dx_by_bob:
+        def adj_tx(tx, bid):
+            if bid & HFLIP_BIT:
+                return tx
+            dx = dx_by_bob.get(bid, 0)
+            assert tx + dx <= 15
+            return tx + dx
+        by_code = {k: [(col, fx, fy, adj_tx(tx, bid), ty, bid) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_code.items()}
+        by_tall = {k: [(col, fx, fy, adj_tx(tx, bid), ty, bid) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_tall.items()}
+        by_wide = {k: [(c1, col, fx, fy, adj_tx(tx, bid), ty, bid) for c1, col, fx, fy, tx, ty, bid in lst] for k, lst in by_wide.items()}
+
     # Encode bobs.bank and bobs.tab (supports both ww=1 and ww=2!)
     bank = bytearray(); tab = bytearray()
     for b in bobs:
@@ -785,10 +873,10 @@ def main():
                             v = (v << 1) | bit
                         bank += struct.pack('>H', v)
 
-    # Encode spr.lut v3:
-    #   0..4095:    uint16 code_ofs[2048]
-    #   4096..6143: uint16 tall_ofs[1024]
-    #   6144..8191: uint16 wide_ofs[1024]
+    # Encode spr.lut v4 (direct byte offsets in code_ofs/tall_ofs/wide_ofs — zero runtime *4/*6!):
+    #   0..4095:    uint16 code_ofs[2048]  (byte offset into entries[], or 0xFFFF)
+    #   4096..6143: uint16 tall_ofs[1024]  (byte offset into entries[], or 0xFFFF)
+    #   6144..8191: uint16 wide_ofs[1024]  (byte offset into wide_entries[], or 0xFFFF)
     #   8192..8195: uint32 wide_ents_byte_ofs
     #   8196..    : entries[] (4B each), then wide_entries[] (6B each)
     code_ofs = [0xFFFF] * 2048
@@ -797,7 +885,8 @@ def main():
     entries = bytearray()
     n_ents = 0
     for cd in sorted(by_code):
-        code_ofs[cd] = n_ents
+        assert len(entries) < 0xFFFE
+        code_ofs[cd] = len(entries)
         lst = by_code[cd]
         for idx_i, (col, fx, fy, tx, ty, bid) in enumerate(lst):
             key = ((col & 15) << 2) | ((fy & 1) << 1) | (fx & 1)
@@ -807,7 +896,8 @@ def main():
             entries += struct.pack('>BBH', key, tx_ty, bid)
             n_ents += 1
     for cd in sorted(by_tall):
-        tall_ofs[cd >> 1] = n_ents
+        assert len(entries) < 0xFFFE
+        tall_ofs[cd >> 1] = len(entries)
         lst = by_tall[cd]
         for idx_i, (col, fx, fy, tx, ty, bid) in enumerate(lst):
             key = ((col & 15) << 2) | ((fy & 1) << 1) | (fx & 1)
@@ -821,7 +911,8 @@ def main():
     wide_entries = bytearray()
     n_wents = 0
     for c0 in sorted(by_wide):
-        wide_ofs[c0 >> 1] = n_wents
+        assert len(wide_entries) < 0xFFFE
+        wide_ofs[c0 >> 1] = len(wide_entries)
         lst = by_wide[c0]
         for idx_i, (c1, col, fx, fy, tx, ty, bid) in enumerate(lst):
             key = ((col & 15) << 2) | ((fy & 1) << 1) | (fx & 1)
@@ -849,8 +940,8 @@ def main():
                    bank_bytes=len(bank), lut_bytes=len(lut_bin), bpp=BPP),
               open(os.path.join(outdir, 'spr.json'), 'w'))
     print(f'stage {stage+1} live sprites ({BPP}bpp): {len(by_code)} 16x16 + {len(by_tall)} 16x32 + {len(by_wide)} 32x32 codes, '
-          f'{n_ents}+{n_wents} variants, {len(bobs)} unique bobs, bobs.bank={len(bank)}B/{BOB_BUDGET}B '
-          f'({len(bank)//1024}KB chip, merged={merged_n}, cross={merged_cross}, maxdiff={max_diff_pct:.1f}%), spr.lut={len(lut_bin)}B')
+          f'{n_ents}+{n_wents} variants, {len(bobs)} unique bobs (prebaked={prebaked_n}, hflip_rem={len(hflip_refs)}, left_aligned={len(dx_by_bob)}), '
+          f'bobs.bank={len(bank)}B/{BOB_BUDGET}B ({len(bank)//1024}KB chip, merged={merged_n}, cross={merged_cross}, maxdiff={max_diff_pct:.1f}%), spr.lut={len(lut_bin)}B')
 
 if __name__ == '__main__':
     main()

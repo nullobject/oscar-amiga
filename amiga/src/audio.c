@@ -1,10 +1,10 @@
 /* 4-channel Amiga Paula arcade SFX + roms/ed12 BGM engine (zero-copy Chip RAM, interrupt-free).
  *
  * Channel layout:
- *   AUD0 (L): BGM Bass (32B gritty FM wave)       -- 4th SFX fallback (high prio only)
- *   AUD1 (R): BGM Arp/Harmony (16B 25% pulse)     -- 2nd SFX channel (dynamic steal + handback)
- *   AUD2 (R): BGM Lead Melody (16B brassy FM)     -- 3rd SFX channel (dynamic steal + handback)
- *   AUD3 (L): Dedicated Primary SFX Channel       -- never steals from BGM during normal play!
+ *   AUD0 (L): BGM Bass (32B gritty FM wave)       -- 4th SFX fallback (prio >= 8 only)
+ *   AUD1 (R): BGM Arp/Harmony (16B 25% pulse)     -- 2nd SFX channel (prio >= 2, dynamic handback)
+ *   AUD2 (R): BGM Lead Melody (16B brassy FM)     -- 3rd SFX channel (prio >= 6 only, dynamic handback)
+ *   AUD3 (L): Dedicated Primary SFX Channel       -- any SFX (never touches BGM)
  *
  * SFX PCM samples are rendered at build time directly from Psycho-Nics Oscar's 6502 sound ROM
  * (roms/ed12) by emulating the DECO 222 6502 CPU and YM2203 (OPN 4-op FM + 3-ch SSG) chip into
@@ -249,15 +249,18 @@ static void start_sfx(const struct SfxEntry *sc) {
   if (audio_muted || audio_paused) return;
 
   static const uint8_t pref[4] = { 3, 1, 2, 0 };
+  /* Per-channel minimum SFX priority required to borrow a playing BGM voice:
+   *   AUD3 (dedicated): 0 | AUD1 (Arp): 2 | AUD2 (Lead): 6 | AUD0 (Bass): 8 */
+  static const uint8_t bgm_steal_min[4] = { 8, 2, 6, 0 };
   uint8_t prio = sc->prio;
-  uint8_t best = 3;
+  uint8_t best = 0xFF;
   bool found_free = false;
   bool was_bgm = false;
 
   for (uint8_t k = 0; k < 4; k++) {
     uint8_t c = pref[k];
     if (ch_ticks[c] == 0) {
-      if (c < 3 && prio < 2 && bgm_cur >= 0) continue;
+      if (bgm_cur >= 0 && prio < bgm_steal_min[c]) continue;
       best = c;
       found_free = true;
       was_bgm = (c < 3 && bgm_cur >= 0);
@@ -267,14 +270,16 @@ static void start_sfx(const struct SfxEntry *sc) {
 
   if (!found_free) {
     if (prio == 0) return;
-    best = 3;
+    /* Only preempt channels already playing an SFX -- never bypass BGM protection! */
     for (uint8_t k = 0; k < 4; k++) {
       uint8_t c = pref[k];
-      if (ch_prio[c] < ch_prio[best] || (ch_prio[c] == ch_prio[best] && ch_ticks[c] < ch_ticks[best])) {
+      if (ch_ticks[c] == 0) continue;
+      if (best == 0xFF || ch_prio[c] < ch_prio[best] ||
+          (ch_prio[c] == ch_prio[best] && ch_ticks[c] < ch_ticks[best])) {
         best = c;
       }
     }
-    if (ch_prio[best] > prio) return;
+    if (best == 0xFF || ch_prio[best] > prio) return;
   }
 
   uint16_t bit = (uint16_t)(1U << best);

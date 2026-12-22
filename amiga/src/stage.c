@@ -20,6 +20,7 @@
 
 extern struct Custom custom;
 bool stage_not_found;
+uint16_t stage_bad_version, stage_want_version;
 
 #define PACK_MAGIC 0x4f534352 // 'OSCR'
 #define PACK_VERSION 2
@@ -81,6 +82,8 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   uint32_t sizes[PACK_SECTIONS_MAX];
   uint32_t comp[2] = {0, 0};
   stage_not_found = false;
+  stage_bad_version = 0;
+  stage_want_version = 0;
   if (number < 1 || number > 9) return false;
 #if defined(LIVE_GAME)
   static char name_cur[] = "live0.pak";
@@ -108,9 +111,17 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
     stage_not_found = true;
     return false;
   }
-  bool ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC &&
-            (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ) &&
-            head.bpp == NB_BPP && head.number == number;
+  bool head_ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC;
+  bool ver_ok = head_ok && (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ);
+  if (head_ok && !ver_ok) {
+    stage_bad_version = head.version;
+#if defined(LIVE_GAME)
+    stage_want_version = PACK_VERSION_LIVE_LZ;
+#else
+    stage_want_version = PACK_VERSION;
+#endif
+  }
+  bool ok = ver_ok && head.bpp == NB_BPP && head.number == number;
   bool is_live = (head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ);
   short n_any = is_live ? 7 : 5;
   short n_sec = is_live ? 10 : 8;

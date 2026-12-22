@@ -60,6 +60,9 @@ void disk_end(void);
 /** Set true when the last stage_change() failed because the pack file could
  *  not be opened (wrong floppy inserted), false on memory/format errors. */
 extern bool stage_not_found;
+/** When non-zero, the last stage_change() rejected a pack whose version did
+ *  not match the expected pack format (stage_bad_version vs stage_want_version). */
+extern uint16_t stage_bad_version, stage_want_version;
 
 bool stage_change(struct Stage *stage, uint16_t number, struct StageChip *chip);
 /** Frees the stage, if one is loaded, and leaves the scene with nothing to draw. */

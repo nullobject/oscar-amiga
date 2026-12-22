@@ -446,13 +446,23 @@ int main(void) {
     hud_cleanup();
 #endif
     scene_cleanup();
-    printf("Cannot load live%u.pak (free_display=%lu, chip_need=%lu, any_need=%lu).\n",
-           (unsigned)start_stage, (unsigned long)chip_display, (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+    if (stage_bad_version) {
+      printf("Pack version mismatch for live%u.pak: found v%u, expected v%u (repack with 'make live-assets' or 'make clean').\n",
+             (unsigned)start_stage, (unsigned)stage_bad_version, (unsigned)stage_want_version);
+    } else {
+      printf("Cannot load live%u.pak (free_display=%lu, chip_need=%lu, any_need=%lu).\n",
+             (unsigned)start_stage, (unsigned long)chip_display, (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+    }
     FILE *err = fopen("play_result.txt", "w");
     if (err) {
-      fprintf(err, "OOM stage %u: chip_before=%lu chip_display=%lu chip_need=%lu any_need=%lu\n",
-              (unsigned)start_stage, (unsigned long)chip_before, (unsigned long)chip_display,
-              (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+      if (stage_bad_version) {
+        fprintf(err, "PACK_VERSION_MISMATCH stage %u: found v%u expected v%u\n",
+                (unsigned)start_stage, (unsigned)stage_bad_version, (unsigned)stage_want_version);
+      } else {
+        fprintf(err, "OOM stage %u: chip_before=%lu chip_display=%lu chip_need=%lu any_need=%lu\n",
+                (unsigned)start_stage, (unsigned long)chip_before, (unsigned long)chip_display,
+                (unsigned long)stage.chip_bytes, (unsigned long)stage.any_bytes);
+      }
       fclose(err);
     }
     return 1;
@@ -713,6 +723,10 @@ int main(void) {
     }
 #endif
     fclose(out);
+  }
+  if (stage_bad_version) {
+    printf("Pack version mismatch: found v%u, expected v%u (repack with 'make live-assets' or 'make clean').\n",
+           (unsigned)stage_bad_version, (unsigned)stage_want_version);
   }
   return 0;
 }

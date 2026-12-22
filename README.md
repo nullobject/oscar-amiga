@@ -1,72 +1,102 @@
 # oscar-amiga
 
-Reverse engineering Data East's *Psycho-Nics Oscar* (1987 arcade) and prototyping
-a port to the Amiga OCS chipset.
+Reverse engineering Data East's *Psycho-Nics Oscar* (1987 arcade) and porting
+it to the Amiga OCS chipset — including a static MC6809→MC68000 game-logic
+transcoder, all 8 playable stages, 4-channel Paula arcade SFX + BGM extracted
+from the 6502 sound ROM, and a 2-disk bootable floppy set.
 
 The arcade ROMs are **not** in this repository, nor is anything generated from
-them (disassemblies, converted graphics, recordings). Put the MAME `oscar` ROM
-set, unzipped, in `roms/`.
+them (disassemblies, transcoded assembly, converted graphics, BGM data,
+recordings, or `.adf` images). Put the MAME `oscar` ROM set, unzipped, in
+`roms/`.
 
 ## Target
 
 An Amiga with the OCS/ECS chipset and **1MB of chip RAM**: A500 Plus, A600, or a
-late A500 whose trapdoor expansion is switched to chip RAM. The display is 32
-colours, double-buffered and drawn at 25 fps with the game logic meant to run
-twice per picture.
+late A500 whose trapdoor expansion is switched to chip RAM (Kickstart 1.3).
+The display is 32 colours (5 bitplanes), double-buffered and drawn at 25 fps
+with the transcoded arcade game logic running two 50 Hz ticks per picture.
+
+## Quick Start (Playable 8-Stage Port)
+
+With the unzipped MAME `oscar` ROM set in `roms/` and `vbcc` (`+kick13`),
+`vasmm68k_mot`, `NDK_INC`, `xdftool`, and `fs-uae` installed:
+
+```sh
+# 1. Generate coverage + stage palettes (one-time from repo root)
+mkdir -p out/frames out/stages
+python3 -I tools/run1.py roms out/frames 600 60
+python3 -I tools/stages.py
+
+# 2. Build all 8 LZSS-compressed live stage packs (amiga/build/live1..8.pak)
+cd amiga && make live-assets
+
+# 3. Build and play from hard drive in FS-UAE (1 MB Chip-only A500)
+make run-play
+
+# Or build and boot the 2-disk OFS floppy set (oscar-play-disk1.adf + disk2.adf)
+make run-adf-play
+```
+
+### Controls (`oscar-play`)
+
+| Input | Action |
+| --- | --- |
+| Joystick Port 2 / Arrow keys / WASD | Move & aim (Up = climb / aim up, Down = crouch) |
+| Joy Fire / `Z` / `Left Ctrl` / `Right Amiga` | Shoot |
+| Joy Up / `X` / `Space` / `Left Alt` | Jump |
+| `C` / `Enter` | Activate weapon power-up (Oscar menu bar) |
+| `P` | Pause / Resume (pauses BGM & freezes playfield cleanly) |
+| `M` | Mute / Unmute Paula SFX & BGM |
+| `I` | Toggle arcade invincibility DIP (testing) |
+| `F1`–`F8` | Jump directly to Stage 1–8 |
+| `R` | Restart current stage |
+| `Esc` / Left Mouse Button | Quit to CLI |
 
 ## Layout
 
-- `tools/` — analysis tools for the arcade game (Python 3, numpy, Pillow)
+- `tools/` — arcade analysis tools, emulator, and 6809→68000 transcoder (Python 3, numpy, Pillow)
   - `dis6809.py`, `autotrace.py` — 6809 disassembler that follows jump tables
   - `covtrace.py`, `annotate.py`, `ramxref.py`, `checklabels.py`, `spawnlist.py`,
     `enemytypes.py`, `enemysheet.py` — labelled
     listings with code and data separated, from `disasm/oscar.sym` and a trace of
     what the emulated machine executes and reads (see `disasm/README.md`)
   - `m6809.py`, `oscar_emu.py` — emulator for the two game CPUs and the video
-    hardware (no sound CPU); renders frames and saves machine states
+    hardware; renders frames and saves machine states
+  - `trans6809.py` — static MC6809→MC68000 transcoder for both arcade CPUs
+    (`du10` main + `du11` sub) with inter-procedural RAM/ROM domain propagation,
+    jump-table dispatch, 64-byte paged ROM packing, and 68000 peepholes;
+    verified 1,100/1,100 frames bit-exact against `oscar_emu.py` (`src/verify_main.c`)
   - `run2.py`, `run3.py`, `load.py`, `stages.py`, `maps.py`, `quant.py` — attract
     and autopilot runs, per-frame statistics, CPU load, per-stage palettes,
     full-level map renders, 32-colour test
 - `disasm/` — labels and notes for the two 6809 programs (no ROM contents)
-- `amiga/` — the OCS prototype (vbcc `+kick13`, NDK 1.3, fs-uae)
-  - `src/` — 256x240, 4- or 5-bitplane playfield that scrolls both ways, with
-    blitter sprites and the tiles that cover them, double-buffered and drawn at
-    25 fps (each picture stands for two game frames). The per-sprite work is
-    68000 assembly (`bobs.s`). `blit.c/.h` come from the eloquent-inmates
-    engine. It runs with the system's interrupts off.
-  - `src/scene.c` — the playfield. Its three buffers hold only the part of the
-    map a picture can show, so they are the same size (292K of chip RAM in all)
-    for every stage. Across, a new tile column is blitted in over the one that
-    left. Down, a map of 32 tile rows (the stages that scroll across) is all in
-    the buffer; a taller one (the vertical stages are 128 rows) goes through a
-    ring of 16 rows that is stored twice, so that the picture is one unbroken
-    piece of memory wherever the ring's seam is.
-  - `src/stage.c`, `tools/pack_stage.py` — per-stage loading. A stage's map,
-    tiles, front tiles, bobs and palette are one pack file, `stage<n>.pak`, and
-    nothing of a stage is linked into the program. `stage_change()` frees the
-    stage in memory, all of it, and then loads the one asked for by number, so
-    only one is ever in memory (two do not fit in 1MB together with the
-    buffers) and the rest of the chip RAM stays free. The display is dark and
-    the system has its interrupts back while the file is read (`disk_begin()`,
-    `disk_end()`).
-  - `src/recording.c` — the demo's data, kept apart from the stages': a
-    recording of the arcade playing a stage (`stage<n>.rec`). The demo replays
-    stage 1 played by the autopilot, then the attract mode's own demo of stage
-    7, which scrolls up as well as across, changing the stage in between.
-  - `src/hud.c`, `hudcell.s`, `copper.c` — the HUD: a 256x32 strip of 8x8
-    character cells with 32 colours of its own, split from the playfield by the
-    copper and shown above it (`-DHUD_BOTTOM`: below it; `-DNOHUD`: not at all).
-    Its cells hold the arcade's text words and its colours are the arcade's
-    text colours, so the game's HUD code can write to it as it writes to its
-    text RAM. It is double-buffered and flipped with the playfield. The
-    prototype replays the arcade's HUD, recorded with the gameplay.
-  - `tools/convert_stage.py`, `tools/convert_sprites.py` — build a stage's Amiga
-    assets from the ROMs and from a recording of the arcade playing it
-  - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — check the
-    prototype in fs-uae against reference renders of the whole display,
-    playfield and HUD (`compare_frame.py` for a frozen frame; `compare_live.py`
-    matches screenshots of the running program, to catch tearing and a HUD that
-    is out of step with its picture), and time it
+- `amiga/` — the Amiga OCS port and replay prototype (`vbcc +kick13`, NDK 1.3, `fs-uae`)
+  - `src/play_main.c`, `src/game_rt.s`, `src/sprites_asm.s`, `src/overlay.c` —
+    playable 8-stage engine (`oscar-play`): runs the transcoded 68000 main + sub
+    CPUs in lockstep, translates live MXC06 sprite RAM directly to 16×16, 16×32,
+    and 32×32 Amiga bobs (including 0-Chip-RAM blitter solid-white hit flashes),
+    syncs the live arcade HUD, and renders Title / Stage Intro / Stage Clear /
+    Game Over / Insert Disk overlays
+  - `src/audio.c`, `tools/extract_bgm.py` — 4-channel interrupt-free Paula audio
+    engine (~5.4 KB Chip RAM): 16 YM2203-matched arcade SFX driven by `$3D80`
+    sound commands plus 3-voice BGM extracted at build time from `roms/ed12`
+    (Stage Themes 1, 2, 8; Boss 1–7 & Final Boss themes; Stage Clear fanfare;
+    Game Over jingle) with dedicated SFX channel + dynamic channel handback
+  - `src/lzss_asm.s`, `src/stage.c`, `tools/pack_stage.py` — per-stage loading
+    with v4 in-place LZSS decompression (~60% smaller on disk, zero extra RAM)
+    and multi-disk floppy probing (`DF0:` / `DF1:` / `Oscar1:` / `Oscar2:`).
+    `stage_change()` frees the previous stage before loading the next so only
+    one stage is resident in 1 MB Chip RAM at a time.
+  - `src/scene.c`, `src/bobs.s`, `src/blit.c`, `src/hud.c`, `src/hudcell.s`,
+    `src/copper.c` — 256×240 5-bitplane scrolling playfield (292K Chip RAM),
+    68000 assembly blitter bob engine, and copper-split 256×32 HUD strip
+  - `src/main.c`, `src/recording.c` — original 2-stage replay demo (`oscar`)
+  - `tools/convert_stage.py`, `tools/build_stage_sprites.py`,
+    `tools/convert_sprites.py` — build per-stage Amiga tiles, palettes, sprites,
+    and LUTs directly from `roms/`
+  - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — automated
+    visual regression checks and raster-line benchmarking in `fs-uae`
 
 ## Regenerating the data
 
@@ -160,7 +190,28 @@ A change of stage keeps the display dark for 27 video frames, about half a
 second, reading from fs-uae's hard drive (`load_frames_*`). The display comes
 back on the stage's first complete picture.
 
-## Floppy disk
+## Playable Port (`oscar-play`) Performance, Memory & Floppy Set
+
+On a stock A500 with **1 MB Chip RAM, 0 Slow RAM** (`--chip_memory=1024 --slow_memory=0`),
+32 colours, live HUD, and 4-channel Paula SFX + BGM active:
+
+- **Stage 1 combat benchmark (`make DEFS=-DBENCH play`, 550 pictures / 1,102 ticks):**
+  - **546 / 550 pictures (99.3%) locked at 25 fps** (`took2=546`, `took3=4`, `took4=0`)
+  - Transcoded 68000 logic: **216 raster lines/picture** average (`t1=88`, `t2=127`), **295 max**
+  - Amiga drawing (HUD + tiles + erase + bobs + front): **209 lines/picture** average (`total_max=641` vs 626 budget)
+  - 0 missing sprites; 1,100/1,100 frames verified bit-exact against `oscar_emu.py`
+- **2-disk bootable OFS floppy set (`make adf-play` / `make run-adf-play`):**
+  - `build/oscar-play-disk1.adf` (`Oscar1`, ~88% used, 107 KB free): bootblock + `oscar-play` + LZSS-compressed `live1..4.pak`
+  - `build/oscar-play-disk2.adf` (`Oscar2`, ~58% used, 380 KB free): LZSS-compressed `live5..8.pak`
+  - Works with two floppy drives (`DF0:` + `DF1:` automatic load) or a single drive (prompts to swap disks cleanly)
+  - All 8 stages verified booting directly from `DF0:` + `DF1:` on 1 MB Chip-only (`480/480` locked 25 fps, `0` missing sprites, `10–45 KB` Chip RAM free per stage)
+- **Useful `DEFS` build flags for `oscar-play`:**
+  - `DEFS=-DBENCH` — run 550 autopilot pictures on Stage 1 and write `build/play_result.txt`
+  - `DEFS=-DTEST_ALL_STAGES` — load and play 60 pictures of each Stage 1–8 and write per-stage stats
+  - `DEFS=-DINVINCIBLE` — start with invincibility enabled (still toggleable live with `I`)
+  - `DEFS=-DAUTOPLAY` — drive player with built-in autopilot
+
+## Floppy disk (2-stage replay demo)
 
 `make adf` (in `amiga/`) writes `build/oscar.adf`, a bootable 880K disk image
 with the program, the two stages and their recordings (687K of it used), for

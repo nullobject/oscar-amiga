@@ -41,20 +41,114 @@ live = os.path.exists(os.path.join(src, 'spr.lut'))
 number = st['stage'] + 1
 read = lambda names: [open(os.path.join(src, n), 'rb').read() for n in names]
 
+def lzss_compress(data: bytes, tail_lit: int = 0) -> bytes:
+    """12-bit distance (1..4096), 4-bit length (3..18) byte-flagged LZSS matching src/lzss_asm.s."""
+    n = len(data)
+    match_end = max(0, n - tail_lit)
+    out = bytearray()
+    head = {}
+    i = 0
+    while i < n:
+        flag_pos = len(out)
+        out.append(0)
+        flags = 0
+        for bit in range(8):
+            if i >= n: break
+            best_len = 0
+            best_dist = 0
+            if i + 3 <= match_end:
+                cands = head.get(data[i:i + 3])
+                if cands:
+                    max_l = min(18, match_end - i)
+                    for pos in reversed(cands):
+                        dist = i - pos
+                        if dist > 4096: break
+                        l = 3
+                        while l < max_l and data[pos + l] == data[i + l]:
+                            l += 1
+                        if l > best_len:
+                            best_len = l; best_dist = dist
+                            if l == max_l: break
+            if best_len >= 3:
+                flags |= (1 << bit)
+                code = (((best_dist - 1) & 0xFFF) << 4) | (best_len - 3)
+                out.append((code >> 8) & 0xFF)
+                out.append(code & 0xFF)
+                for k in range(best_len):
+                    if i + k + 3 <= n:
+                        lst = head.setdefault(data[i + k:i + k + 3], [])
+                        lst.append(i + k)
+                        if len(lst) > 16: del lst[:-16]
+                i += best_len
+            else:
+                out.append(data[i])
+                if i + 3 <= n:
+                    lst = head.setdefault(data[i:i + 3], [])
+                    lst.append(i)
+                    if len(lst) > 16: del lst[:-16]
+                i += 1
+        out[flag_pos] = flags
+    return bytes(out)
+
+def lzss_verify_inplace(comp: bytes, raw: bytes) -> bool:
+    """Verify exact round-trip AND zero-overlap safety when comp is placed at end of raw buffer.
+    Invariant: write head `di` never overtakes read head `si` (di <= si before every read,
+    and di < si before writing any byte while unread input remains)."""
+    n, m = len(raw), len(comp)
+    if m >= n: return False
+    buf = bytearray(n)
+    src_base = n - m
+    buf[src_base:] = comp
+    si = src_base
+    di = 0
+    while di < n:
+        if di > si or si >= n: return False
+        flags = buf[si]; si += 1
+        for _ in range(8):
+            if di >= n: break
+            if flags & 1:
+                if di > si or si + 1 >= n: return False
+                tok = (buf[si] << 8) | buf[si + 1]; si += 2
+                dist = (tok >> 4) + 1
+                length = (tok & 15) + 3
+                for _ in range(length):
+                    if di >= si: return False
+                    buf[di] = buf[di - dist]; di += 1
+            else:
+                if di > si or si >= n: return False
+                b = buf[si]; si += 1
+                buf[di] = b; di += 1
+            flags >>= 1
+    return bytes(buf) == raw
+
 if live:
     ANY = ['stage.map', 'stage.front', 'front.tab', 'bobs.tab', 'stage.pal', 'spr.lut', 'bank.bin']
     CHIP = ['stage.bank', 'front.bank', 'bobs.bank']
     sp = json.load(open(os.path.join(src, 'spr.json')))
     parts = read(ANY + CHIP)
     assert all(len(p) % 2 == 0 for p in parts)
-    head = b'OSCR' + struct.pack('>8H', 3, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], sp['bobs'], number)
+    raw_any = b''.join(parts[:len(ANY)])
+    raw_chip = b''.join(parts[len(ANY):])
+    c_any = lzss_compress(raw_any)
+    if not lzss_verify_inplace(c_any, raw_any):
+        c_any = lzss_compress(raw_any, tail_lit=64)
+    c_chip = lzss_compress(raw_chip)
+    if not lzss_verify_inplace(c_chip, raw_chip):
+        c_chip = lzss_compress(raw_chip, tail_lit=64)
+    use_any = lzss_verify_inplace(c_any, raw_any)
+    use_chip = lzss_verify_inplace(c_chip, raw_chip)
+    pay_any = c_any if use_any else raw_any
+    pay_chip = c_chip if use_chip else raw_chip
+    head = b'OSCR' + struct.pack('>8H', 4, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], sp['bobs'], number)
     head += struct.pack('>10I', *[len(p) for p in parts])
-    open(out, 'wb').write(head + b''.join(parts))
+    head += struct.pack('>2I', len(c_any) if use_any else 0, len(c_chip) if use_chip else 0)
+    open(out, 'wb').write(head + pay_any + pay_chip)
     build = os.path.dirname(os.path.abspath(out))
     open(os.path.join(build, 'config.h'), 'w').write('#define NB_BPP %d\n' % st['bpp'])
     open(os.path.join(build, 'config.inc'), 'w').write('NB_BPP equ %d\n' % st['bpp'])
-    print('%s (live v3): stage %d, %dx%d tiles, %d bobs, %d bytes (%d chip)' %
-          (out, number, st['w'], st['h'], sp['bobs'], len(head) + sum(map(len, parts)), sum(len(p) for p in parts[len(ANY):])))
+    print('%s (live v4 lzss): stage %d, %dx%d tiles, %d bobs, %d bytes on disk (%d raw, %d chip)' %
+          (out, number, st['w'], st['h'], sp['bobs'], len(head) + len(pay_any) + len(pay_chip),
+           len(raw_any) + len(raw_chip), len(raw_chip)))
 else:
     ANY = ['stage.map', 'stage.front', 'front.tab', 'bobs.tab', 'stage.pal']
     CHIP = ['stage.bank', 'front.bank', 'bobs.bank']

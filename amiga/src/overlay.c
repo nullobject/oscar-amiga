@@ -119,7 +119,7 @@ void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
   draw_str(scr, 5, 19, "CTRL / Z    : FIRE  ", 0);
   draw_str(scr, 5, 20, "SPACE / X   : JUMP  ", 0);
   draw_str(scr, 5, 21, "RETURN / C  : WEAPON", 0);
-  draw_centered(scr, 23, "F1-F8:STG  M:MUTE  I:INVINC", 2);
+  draw_centered(scr, 23, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
   draw_centered(scr, 26, "1987 DATA EAST / OCS", 1);
 
   scene_flip();
@@ -207,6 +207,26 @@ void overlay_draw_game_over(uint32_t score_bcd, uint32_t hi_bcd) {
   draw_centered(scr, 15, line, 3);
 
   draw_centered(scr, 17, "PRESS FIRE TO CONTINUE", 2);
+
+  scene_flip();
+}
+
+void overlay_draw_insert_disk(uint8_t disk_num) {
+  uint8_t *scr = scene_overlay_begin();
+  copper_palette(overlay_pal);
+
+  char line[32];
+  draw_border(scr, 9, 17, 2);
+  line[0] = 'I'; line[1] = 'N'; line[2] = 'S'; line[3] = 'E'; line[4] = 'R'; line[5] = 'T';
+  line[6] = ' '; line[7] = 'D'; line[8] = 'I'; line[9] = 'S'; line[10] = 'K'; line[11] = ' ';
+  line[12] = (char)('0' + disk_num); line[13] = 0;
+  draw_centered(scr, 11, line, 1);
+
+  line[0] = '('; line[1] = 'O'; line[2] = 'S'; line[3] = 'C'; line[4] = 'A'; line[5] = 'R';
+  line[6] = (char)('0' + disk_num); line[7] = ')'; line[8] = 0;
+  draw_centered(scr, 13, line, 3);
+
+  draw_centered(scr, 15, "PRESS FIRE WHEN READY", 0);
 
   scene_flip();
 }

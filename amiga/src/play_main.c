@@ -10,8 +10,8 @@
  *   Joystick Port 2: Directions, Button 1 = Fire, Button 2 = Jump (or Up+Fire)
  *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
  *             Return / C / Right Alt = Select Weapon, 1 = Restart,
- *             F1-F8 = Jump to Stage 1-8, M = Mute, I = Toggle Invincibility,
- *             Esc / LMB = Quit
+ *             F1-F8 = Jump to Stage 1-8, P = Pause, M = Mute,
+ *             I = Toggle Invincibility, Esc / LMB = Quit
  *
  * Build flags:
  *   -DAUTOPLAY         drive stage with autopilot for automated testing
@@ -85,7 +85,7 @@ uint32_t clock_tick(void) {
 
 /* ---- Direct Amiga keyboard (CIAA) + Joystick Port 2 polling (interrupts off) ---- */
 static uint8_t key_state[128];
-static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible;
+static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible, want_pause;
 #if defined(BENCH) || defined(AUTOPLAY) || defined(TEST_ALL_STAGES) || defined(INVINCIBLE)
 static uint8_t invincible_on = 1;
 #else
@@ -117,6 +117,7 @@ static void poll_keyboard(void) {
       if (code == 0x01) want_restart = 1;                                        /* 1 */
       if (code == 0x37) want_mute = 1;                                           /* M */
       if (code == 0x17) want_invincible = 1;                                     /* I */
+      if (code == 0x19) want_pause = 1;                                          /* P */
       if (code >= 0x50 && code <= 0x57) want_stage = (uint8_t)(code - 0x50 + 1); /* F1-F8 */
     }
   }
@@ -163,7 +164,7 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
       want_invincible = 0;
       invincible_on ^= 1;
       oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
-      audio_play(0x21);
+      audio_play(0x0E); /* crisp bell blip */
     }
     if (allow_skip && (any_start_pressed() || want_stage)) break;
     f++;
@@ -253,9 +254,26 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
 
 static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct StageChip *schip, uint32_t *flipped_out) {
   audio_stop();
-  disk_begin();
-  bool ok = stage_change(&stage, stage_num, schip);
-  disk_end();
+  bool ok = false;
+  for (;;) {
+    disk_begin();
+    ok = stage_change(&stage, stage_num, schip);
+    disk_end();
+    if (ok) break;
+#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
+    /* If plenty of Chip RAM is free, the pack wasn't on the inserted floppy: prompt for disk swap! */
+    if (AvailMem(MEMF_CHIP) >= 340000UL && !want_quit) {
+      overlay_draw_insert_disk((uint8_t)(stage_num <= 4 ? 1 : 2));
+      wait_line(DISPLAY_TOP - 16);
+      custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+      audio_play(0x0E);
+      show_overlay_wait(0, true, false);
+      if (want_quit || !(*(volatile uint8_t *)0xbfe001 & 0x40)) return false;
+      continue;
+    }
+#endif
+    break;
+  }
   if (!ok || !stage.spr_lut || !stage.rom_bank) return false;
 
   cur_stage = stage_num;
@@ -299,11 +317,11 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
 #endif
 
 #if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)) || defined(SHOW_INTRO)
-  /* Show authentic "STAGE X / Get Ready!" banner before playfield starts */
+  /* Show authentic "STAGE X / Get Ready!" banner before playfield starts;
+   * the stage's real arcade BGM (0x29/0x2A/0x2B) queued by stage init plays immediately! */
   overlay_draw_stage_intro(stage_num, oscar_ram[0x7D], read_score_bcd(0));
   wait_line(DISPLAY_TOP - 16);
   custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
-  audio_play(0x30);
 #if defined(SHOW_INTRO)
   show_overlay_wait(0, false, false);
 #else
@@ -470,7 +488,31 @@ int main(void) {
       want_invincible = 0;
       invincible_on ^= 1;
       oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
-      audio_play(0x21);
+      audio_play(0x0E);
+    }
+    if (want_pause) {
+      want_pause = 0;
+      audio_pause(true);
+      while (!want_pause && !want_quit && (*ciaa_pra & 0x40)) {
+        wait_line(SYNC_LINE);
+        wait_line(SYNC_LINE + 1);
+        poll_keyboard();
+        if (want_mute) {
+          want_mute = 0;
+          audio_toggle_mute();
+        }
+        if (want_invincible) {
+          want_invincible = 0;
+          invincible_on ^= 1;
+          oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
+        }
+        if (want_restart || want_stage) break;
+      }
+      want_pause = 0;
+      audio_pause(false);
+      audio_play(0x0E);
+      clock_tick();
+      flipped = clock_tick();
     }
     if (want_restart) {
       want_restart = 0;
@@ -499,11 +541,11 @@ int main(void) {
 #if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
       if (was_go) {
         overlay_draw_game_over(read_score_bcd(0), read_score_bcd(6));
-        audio_play(0x30);
+        audio_play(0x30); /* real arcade Game Over jingle */
         show_overlay_wait(140, true, false);
       } else if (was_cl) {
         overlay_draw_stage_clear(cur_stage, read_score_bcd(0));
-        audio_play(0x30);
+        audio_play(0x2E); /* real arcade Stage Clear fanfare */
         show_overlay_wait(110, true, false);
       }
 #endif

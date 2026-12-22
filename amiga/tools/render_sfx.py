@@ -39,6 +39,11 @@ PAL_PAULA_CLOCK = 3_546_895.0
 # Registers $30+$ch=S1, $34+$ch=S3, $38+$ch=S2, $3C+$ch=S4
 REG_SLOT_MAP = (0, 2, 1, 3)
 
+# CH3 special-mode register offset ($A8..$AA / $AC..$AE) -> internal slot:
+# Verified against YM2203 silicon and roms/ed12 $8D62 (AD, AE, AC, A6):
+#   $A8/$AC = S3 (2), $A9/$AD = S1 (0), $AA/$AE = S2 (1), $A2/$A6 = S4 (3)
+CH3_SLOT_MAP = (2, 0, 1)
+
 # OPN detune table: 32 keycodes x 4 magnitudes (exact Yamaha die values)
 DT_TABLE = (
     (0, 0, 1, 2), (0, 0, 1, 2), (0, 0, 1, 2), (0, 0, 1, 2),
@@ -72,7 +77,7 @@ for _r in range(64):
     elif _r < 4:
         EG_RATE_TABLE.append((11, 0))
     elif _r < 48:
-        EG_RATE_TABLE.append((11 - ((_r - 4) >> 2), _r & 3))
+        EG_RATE_TABLE.append((11 - (_r >> 2), _r & 3))
     elif _r < 60:
         EG_RATE_TABLE.append((0, 4 + ((_r - 48) >> 2) * 4 + (_r & 3)))
     else:
@@ -127,7 +132,7 @@ SFX_CONFIG = {
     0x1E: (3400, 125, 42, 2, "(unused 0x1E)",        0x14, 0.85),
     0x1F: (2600, 175, 46, 2, "(unused 0x1F)",        0x15, 1.08),
     0x20: (2300, 460, 64, 7, "Enemy Death Medium",   0x12, 1.22),
-    0x21: (2600, 210, 64, 6, "Enemy Death Small",    None, 1.00),
+    0x21: (2600, 210, 64, 5, "Enemy Death Small",    None, 1.00),
     0x22: (2300, 460, 64, 9, "Large/Boss Explosion", 0x12, 0.82),
     0x23: (2400, 180, 46, 2, "(unused 0x23)",        0x06, 0.85),
     0x24: (4200,  68, 52, 4, "Bonus Tally Tick",     None, 1.00),
@@ -778,7 +783,7 @@ class YM2203:
         self.block = [0, 0, 0]
         self.fnum_latch = [0, 0, 0]
         self.block_latch = [0, 0, 0]
-        # CH3 special-mode per-slot freq: [S1, S2, S3] (regs $A8/$AC=S1, $AA/$AE=S2, $A9/$AD=S3)
+        # CH3 special-mode per-slot freq: [S1, S2, S3] (regs $A9/$AD=S1, $AA/$AE=S2, $A8/$AC=S3)
         self.ch3_special = False
         self.ch3_fnum = [0, 0, 0]
         self.ch3_block = [0, 0, 0]
@@ -862,12 +867,12 @@ class YM2203:
             self.block[ch] = self.block_latch[ch]
             return
         if 0xAC <= reg <= 0xAE:
-            si = REG_SLOT_MAP[reg - 0xAC]
+            si = CH3_SLOT_MAP[reg - 0xAC]
             self.ch3_fnum_latch[si] = (val & 0x07) << 8
             self.ch3_block_latch[si] = (val >> 3) & 0x07
             return
         if 0xA8 <= reg <= 0xAA:
-            si = REG_SLOT_MAP[reg - 0xA8]
+            si = CH3_SLOT_MAP[reg - 0xA8]
             self.ch3_fnum[si] = self.ch3_fnum_latch[si] | val
             self.ch3_block[si] = self.ch3_block_latch[si]
             return
@@ -1042,8 +1047,6 @@ def trim_cap_normalize(sig, src_rate, dst_rate, max_ms):
     if len(sig) == 0:
         return np.zeros(2, dtype=np.int8)
 
-    # Remove DC offset (small SSG residue) before peak detection
-    sig = sig - np.mean(sig)
     peak = float(np.max(np.abs(sig)))
     if peak < 1e-6:
         return np.zeros(2, dtype=np.int8)
@@ -1058,6 +1061,8 @@ def trim_cap_normalize(sig, src_rate, dst_rate, max_ms):
     start = max(0, int(nz_lead[0]) - 8)
     end = min(len(sig), int(nz_trail[-1]) + int(src_rate * 0.006))
     sig = sig[start:end].copy()
+    # Remove any small SSG DC offset over the active trimmed region only
+    sig = sig - np.mean(sig)
 
     # Cap duration cleanly with a cosine fade-out so explosions end musically
     max_src = int(round(src_rate * (max_ms / 1000.0)))
@@ -1080,7 +1085,7 @@ def trim_cap_normalize(sig, src_rate, dst_rate, max_ms):
         pcm_f = np.pad(pcm_f, (0, min_samples - len(pcm_f)))
 
     # Loudness-consistent normalization for 8-bit Paula: lift high-crest FM spikes
-    # gently (max 2.0x gain over peak norm, soft-saturating only overs) so shots,
+    # gently (max 2.2x gain over peak norm, soft-saturating only overs) so shots,
     # power-ups, and explosions match perceived punch without harsh clipping.
     peak_r = float(np.max(np.abs(pcm_f)))
     if peak_r > 1e-6:

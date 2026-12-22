@@ -108,8 +108,8 @@ static struct BgmVoice bgm_v[3];
 
 static const uint16_t bgm_wave_ofs[3] = { WAVE_BASS_OFS, WAVE_ARP_OFS, WAVE_LEAD_OFS };
 static const uint16_t bgm_wave_words[3] = { WAVE_BASS_LEN >> 1, WAVE_ARP_LEN >> 1, WAVE_LEAD_LEN >> 1 };
-static const uint8_t bgm_vol_hi[3] = { 34, 22, 34 };
-static const uint8_t bgm_vol_lo[3] = { 24, 12, 24 };
+static const uint8_t bgm_vol_hi[3] = { 18, 11, 18 };
+static const uint8_t bgm_vol_lo[3] = { 12,  6, 12 };
 
 static const int8_t sin32[32] = {
     0,  25,  49,  71,  90, 106, 117, 125,
@@ -524,43 +524,43 @@ struct SfxCmd {
 };
 
 static const struct SfxCmd sfx_cmd_tab[37] = {
-  { SFX_BELL,      65, 52,  6, 7 }, /* 0x04 Coin Insert */
-  { SFX_JUMP,      85, 46,  5, 3 }, /* 0x05 Player Hydraulic Jump */
-  { SFX_LAND,     105, 40,  5, 2 }, /* 0x06 Player Heavy Land */
-  { SFX_STEP,      90, 16,  2, 0 }, /* 0x07 Player Mech Step */
-  { SFX_STEP,     115, 20,  2, 0 }, /* 0x08 Player Wall-Bump */
-  { SFX_SHOT_NORM, 65, 48,  3, 4 }, /* 0x09 Player Normal Shot */
-  { SFX_SHOT_WAVE, 80, 52,  5, 4 }, /* 0x0A Player Wave Shot */
-  { SFX_SHOT_HEAVY,85, 56,  7, 5 }, /* 0x0B Player Super Rifle */
-  { SFX_GRENADE,   85, 52,  5, 5 }, /* 0x0C Grenade Launch */
-  { SFX_MISSILE,   95, 54,  5, 5 }, /* 0x0D Missile Launch */
-  { SFX_BELL,      72, 54,  4, 6 }, /* 0x0E Pickup Collect */
-  { SFX_POWERUP,   80, 60,  9, 8 }, /* 0x0F Weapon Power-Up */
-  { SFX_CLANG,     62, 46,  3, 4 }, /* 0x10 Armor Deflect Clank */
-  { SFX_EXPL_LG,   90, 56,  9, 7 }, /* 0x11 Helper Destroyed */
+  { SFX_BELL,      65, 60,  6, 7 }, /* 0x04 Coin Insert */
+  { SFX_JUMP,      85, 56,  5, 3 }, /* 0x05 Player Hydraulic Jump */
+  { SFX_LAND,     105, 52,  5, 2 }, /* 0x06 Player Heavy Land */
+  { SFX_STEP,      90, 22,  2, 0 }, /* 0x07 Player Mech Step */
+  { SFX_STEP,     115, 26,  2, 0 }, /* 0x08 Player Wall-Bump */
+  { SFX_SHOT_NORM, 65, 58,  3, 4 }, /* 0x09 Player Normal Shot */
+  { SFX_SHOT_WAVE, 80, 62,  5, 4 }, /* 0x0A Player Wave Shot */
+  { SFX_SHOT_HEAVY,85, 64,  7, 5 }, /* 0x0B Player Super Rifle */
+  { SFX_GRENADE,   85, 62,  5, 5 }, /* 0x0C Grenade Launch */
+  { SFX_MISSILE,   95, 62,  5, 5 }, /* 0x0D Missile Launch */
+  { SFX_BELL,      72, 62,  4, 6 }, /* 0x0E Pickup Collect */
+  { SFX_POWERUP,   80, 64,  9, 8 }, /* 0x0F Weapon Power-Up */
+  { SFX_CLANG,     62, 58,  3, 4 }, /* 0x10 Armor Deflect Clank */
+  { SFX_EXPL_LG,   90, 62,  9, 7 }, /* 0x11 Helper Destroyed */
   { SFX_EXPL_LG,  120, 64, 16, 9 }, /* 0x12 Player Death Explosion */
-  { SFX_POWERUP,   60, 62, 10, 9 }, /* 0x13 1-UP Extra Life */
-  { SFX_ENEMY_HIT, 70, 48,  3, 4 }, /* 0x14 Enemy Hit / Damaged */
-  { SFX_EXPL_SM,   95, 48,  6, 4 }, /* 0x15 Shot Wall Impact */
-  { SFX_SHOT_NORM,105, 32,  3, 2 }, /* 0x16 Enemy Bullet */
-  { SFX_CLANG,     85, 38,  4, 2 }, /* 0x17 Enemy Laser Zap */
-  { SFX_LAND,      95, 44,  5, 3 }, /* 0x18 Enemy Heavy Cannon */
-  { SFX_ENEMY_HIT, 80, 32,  3, 2 }, /* 0x19 (unused) */
-  { SFX_WARBLE,   100, 32,  4, 2 }, /* 0x1A (unused) */
-  { SFX_WARBLE,    90, 42,  6, 3 }, /* 0x1B Enemy Homing Plasma */
-  { SFX_EXPL_SM,  110, 54,  6, 5 }, /* 0x1C Enemy Bomb Explosion */
-  { SFX_BELL,      85, 58,  7, 7 }, /* 0x1D Special Capsule / Medal */
-  { SFX_ENEMY_HIT, 85, 32,  4, 2 }, /* 0x1E (unused) */
-  { SFX_EXPL_SM,   90, 36,  5, 2 }, /* 0x1F (unused) */
-  { SFX_EXPL_LG,   85, 58, 10, 7 }, /* 0x20 Enemy Death (Medium) */
-  { SFX_EXPL_SM,   85, 56,  8, 6 }, /* 0x21 Enemy Death (Small) */
+  { SFX_POWERUP,   60, 64, 10, 9 }, /* 0x13 1-UP Extra Life */
+  { SFX_ENEMY_HIT, 70, 58,  3, 4 }, /* 0x14 Enemy Hit / Damaged */
+  { SFX_EXPL_SM,   95, 58,  6, 4 }, /* 0x15 Shot Wall Impact */
+  { SFX_SHOT_NORM,105, 44,  3, 2 }, /* 0x16 Enemy Bullet */
+  { SFX_CLANG,     85, 48,  4, 2 }, /* 0x17 Enemy Laser Zap */
+  { SFX_LAND,      95, 54,  5, 3 }, /* 0x18 Enemy Heavy Cannon */
+  { SFX_ENEMY_HIT, 80, 42,  3, 2 }, /* 0x19 (unused) */
+  { SFX_WARBLE,   100, 42,  4, 2 }, /* 0x1A (unused) */
+  { SFX_WARBLE,    90, 52,  6, 3 }, /* 0x1B Enemy Homing Plasma */
+  { SFX_EXPL_SM,  110, 62,  6, 5 }, /* 0x1C Enemy Bomb Explosion */
+  { SFX_BELL,      85, 64,  7, 7 }, /* 0x1D Special Capsule / Medal */
+  { SFX_ENEMY_HIT, 85, 42,  4, 2 }, /* 0x1E (unused) */
+  { SFX_EXPL_SM,   90, 46,  5, 2 }, /* 0x1F (unused) */
+  { SFX_EXPL_LG,   85, 64, 10, 7 }, /* 0x20 Enemy Death (Medium) */
+  { SFX_EXPL_SM,   85, 64,  8, 6 }, /* 0x21 Enemy Death (Small) */
   { SFX_EXPL_LG,  115, 64, 16, 9 }, /* 0x22 Large / Boss Explosion */
-  { SFX_LAND,     110, 36,  4, 2 }, /* 0x23 (unused) */
-  { SFX_BELL,      52, 42,  2, 4 }, /* 0x24 Bonus Tally Tick */
-  { SFX_WARBLE,    65, 42,  5, 3 }, /* 0x25 Enemy Beam Drone */
-  { SFX_POWERUP,  105, 54,  8, 6 }, /* 0x26 Helper PCU Dock */
-  { SFX_LAND,     120, 52,  7, 4 }, /* 0x27 Bouncing Boulder Thud */
-  { SFX_MEGABOMB,  85, 62,  8, 8 }  /* 0x28 Mega-Bomb Screen Clear */
+  { SFX_LAND,     110, 46,  4, 2 }, /* 0x23 (unused) */
+  { SFX_BELL,      52, 52,  2, 4 }, /* 0x24 Bonus Tally Tick */
+  { SFX_WARBLE,    65, 52,  5, 3 }, /* 0x25 Enemy Beam Drone */
+  { SFX_POWERUP,  105, 62,  8, 6 }, /* 0x26 Helper PCU Dock */
+  { SFX_LAND,     120, 60,  7, 4 }, /* 0x27 Bouncing Boulder Thud */
+  { SFX_MEGABOMB,  85, 64,  8, 8 }  /* 0x28 Mega-Bomb Screen Clear */
 };
 
 void audio_play(uint8_t id) {

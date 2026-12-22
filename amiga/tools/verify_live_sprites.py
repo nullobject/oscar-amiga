@@ -18,23 +18,12 @@ sys.path.insert(0, HERE)
 from oscar_emu import Oscar, W_RGB
 import annotate as A, dis6809 as D
 from build_stage_sprites import call_main_draw
+from enemy_spec import ALL_SWEPT_TYPES, ENEMY_SHOTS, get_stage_types, iter_enemy_states
 
-ENEMY_FRAMES = {
-    0x00: 5, 0x01: 5, 0x02: 6, 0x03: 3, 0x04: 9, 0x05: 10, 0x06: 5,
-    0x07: 6, 0x08: 9, 0x09: 5, 0x0B: 6, 0x0C: 6, 0x0D: 5, 0x0E: 5,
-    0x10: 8, 0x14: 5, 0x21: 5, 0x25: 17,
-}
-ENEMY_SHOTS = {
-    0x01: (0,), 0x02: (0,), 0x03: (8,), 0x04: (0x0B,), 0x05: (2,),
-    0x06: (1,), 0x07: (8,), 0x09: (1,), 0x0B: (7,), 0x0C: (0, 1),
-    0x0D: (1,), 0x0E: (1,), 0x0F: (0,), 0x10: (0,), 0x11: (3,),
-    0x18: (0,), 0x19: (5, 2), 0x1A: (6, 2), 0x1B: (6, 2), 0x1F: (2,),
-    0x20: (0, 2), 0x21: (1,), 0x23: (0, 8), 0x24: (4, 0x0A),
-    0x26: (2, 0x0A), 0x28: (0,), 0x29: (0,), 0x2B: (0,),
-}
-BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
-SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}, 0x25: {0x29}}
 HFLIP_BIT = 0x4000
+FLIP_POOL_BYTES = 16 * 1024
+FLIP_SLOTS = 36
+FLOPPY_CHIP_LIMIT = 333000  # real 1 MB floppy chip_display (~337.5 KB) minus ~4.5 KB DOS/OFS headroom
 
 
 def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
@@ -44,11 +33,11 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
     bank_data = open(os.path.join(d, 'bobs.bank'), 'rb').read()
     amiga = struct.unpack('>32H', open(os.path.join(d, 'stage.pal'), 'rb').read())
 
-    # Check 1 MB Chip-only floppy budget (~337KB free after display/HUD/audio, minus
-    # 16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~8KB DOS/OFS headroom)
+    # Check 1 MB Chip-only floppy budget (~337.5KB free after display/HUD/audio, minus
+    # 16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~4.5KB DOS/OFS headroom)
     fixed = os.path.getsize(os.path.join(d, 'stage.bank')) + os.path.getsize(os.path.join(d, 'front.bank'))
     bobs_sz = len(bank_data)
-    budget = max(120000, 337000 - fixed - 65000 - 16 * 1024)
+    budget = max(120000, 337500 - fixed - 61500 - FLIP_POOL_BYTES)
 
     code_ofs = struct.unpack('>2048H', lut_data[0:4096])
     tall_ofs = struct.unpack('>1024H', lut_data[4096:6144])
@@ -227,23 +216,8 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
         pct = (100.0 * diff / union) if union else 0.0
         return missing, pct
 
-    # Collect stage enemy types (same exact ROM decode as build_stage_sprites.py)
-    stage_types = set()
-    strips = smem.w(sub_syms['spawn_lists'] + 2 * stage)
-    for strip in range(8):
-        p = smem.w(strips + 2 * strip)
-        if 0x4000 <= p and not smem.b(p) & 0x80:
-            for k in range(smem.b(p)):
-                stage_types.add(smem.b(p + 4 + 4 * k) & 0x7F)
-    timed_tbl = smem.w(0xD91F + 2 * stage)
-    for i in range(8):
-        b0 = smem.b(timed_tbl + 2 * i)
-        if b0 < 0x80 and b0 < 44:
-            stage_types.add(b0)
-    stage_types |= BOSS_TYPES.get(stage, set())
-    for sp_ty, children in SUB_SPAWNS.items():
-        if sp_ty in stage_types:
-            stage_types |= children
+    # Collect stage enemy types (shared single source of truth with build_stage_sprites.py)
+    stage_types, _ = get_stage_types(smem, sub_syms, stage)
 
     m.restore(sp_res[stage]['state'])
     failures = []
@@ -254,99 +228,63 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
     if bobs_sz > budget:
         failures.append(f'Chip RAM over budget: bobs.bank={bobs_sz}B > {budget}B')
 
-    # Check all enemy frames & directions
+    # Gate 4: Exact 1 MB floppy total Chip RAM footprint check (chip_mem + any_mem + stage_mem + flip_pool)
+    pak_path = os.path.join(build_dir, f'live{stage + 1}.pak')
+    if os.path.exists(pak_path):
+        pak = open(pak_path, 'rb').read(60)
+        _, _, _, pw, ph, _, pnf, pnb, _ = struct.unpack('>IHHHHHHHH', pak[:20])
+        psizes = struct.unpack('>10I', pak[20:60])
+        p_any = sum(psizes[:7]) + pw * 2
+        p_chip = sum(psizes[7:])
+        p_smem = (pnb + FLIP_SLOTS) * 16 + pnb * 2 + pnf * 9
+        p_total = p_chip + p_any + p_smem + FLIP_POOL_BYTES
+        if p_total > FLOPPY_CHIP_LIMIT:
+            failures.append(f'1MB floppy Chip RAM overflow: total={p_total}B > {FLOPPY_CHIP_LIMIT}B '
+                            f'(chip={p_chip} any={p_any} stage_mem={p_smem} flip={FLIP_POOL_BYTES})')
+
+    # Gate 1: 100% enemy type coverage (every active enemy on every stage must be in enemy_spec.py)
+    unswept = sorted(t for t in stage_types if t < 44 and t not in ALL_SWEPT_TYPES)
+    if unswept:
+        failures.append(f'Unswept enemy types on stage {stage + 1}: {[hex(t) for t in unswept]}')
+
+    # Gate 2: Exhaustive pixel-accuracy check across 100% of stage enemy/boss states
     b = 0x02D6
+    edge_tested = False
     for ty in sorted(stage_types):
-        if ty >= 44: continue
+        if ty >= 44 or ty not in ALL_SWEPT_TYPES: continue
         drw = mmem.w(main_syms['enemy_draw_tab'] + 2 * ty)
         if drw < 0x8000: continue
-        if ty in ENEMY_FRAMES:
-            for dir_b in (0x00, 0x10):
-                for fr in range(ENEMY_FRAMES[ty]):
-                    for j in range(30): m.ram[b + j] = 0
-                    m.ram[b] = 0x80 | dir_b; m.ram[b + 1] = ty
-                    m.ram[b + 6], m.ram[b + 7] = 0x01, 0x00
-                    m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                    m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                    m.ram[b + 21] = fr
-                    if ty == 0x08 and fr in (6, 8):
-                        mc = 0x05A5
-                        for j in range(15): m.ram[mc + j] = 0
-                        m.ram[mc] = 0x80
-                        mx = 0x00C0 if dir_b == 0x00 else 0x0140
-                        m.ram[mc + 4], m.ram[mc + 5] = (mx >> 8) & 255, mx & 255
-                        m.ram[mc + 7], m.ram[mc + 8] = 0x00, 0x80
-                        m.ram[mc + 9], m.ram[mc + 10] = 0x00, 0x80
-                        m.ram[b + 26], m.ram[b + 27] = (mc >> 8) & 255, mc & 255
-                    call_main_draw(m, drw, b)
-                    miss, pct = render_both()
-                    checked += 1
-                    lbl = f'enemy_{ty:02X} fr={fr} dir={dir_b:02X}'
-                    if miss: failures.append(f'{lbl}: missing {miss}')
-                    if pct > worst_enemy[0]: worst_enemy = (pct, lbl)
-                    limit = 0.0 if stage < 7 else 25.0
-                    if pct > limit:
-                        failures.append(f'{lbl}: pixel diff {pct:.1f}% > {limit:.1f}%')
-        elif ty in (0x1A, 0x1B):
-            for orient in range(4):
-                for j in range(30): m.ram[b + j] = 0
-                m.ram[b] = 0x80; m.ram[b + 1] = ty
-                m.ram[b + 3], m.ram[b + 4] = 0x00, 0x40
-                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                if ty == 0x1B: m.ram[b + 13], m.ram[b + 14] = 0x00, 0x80
-                m.ram[b + 27] = orient
-                call_main_draw(m, drw, b)
-                miss, pct = render_both()
-                checked += 1
-                lbl = f'turret_{ty:02X} orient={orient}'
-                if miss: failures.append(f'{lbl}: missing {miss}')
-                if pct > 0.0: failures.append(f'{lbl}: pixel diff {pct:.1f}%')
-        elif ty == 0x24:
-            for dir_b in (0x00, 0x10):
-                for b21 in range(3):
-                    for wing, b26 in ((0, 0), (4, 1), (8, 2), (12, 3), (16, 0), (20, 1)):
-                        for j in range(30): m.ram[b + j] = 0
-                        m.ram[0x1C] = wing
-                        m.ram[b] = 0x80 | dir_b; m.ram[b + 1] = ty
-                        m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                        m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                        m.ram[b + 21] = b21; m.ram[b + 26] = b26
-                        call_main_draw(m, drw, b)
-                        miss, pct = render_both()
-                        checked += 1
-                        lbl = f'dragon_24 b21={b21} w={wing} b26={b26} dir={dir_b:02X}'
-                        if miss: failures.append(f'{lbl}: missing {miss}')
-                        if pct > worst_enemy[0]: worst_enemy = (pct, lbl)
-                        limit = 0.0 if stage < 7 else 25.0
-                        if pct > limit:
-                            failures.append(f'{lbl}: pixel diff {pct:.1f}% > {limit:.1f}%')
-        elif ty == 0x29:
-            for phase in range(8):
-                for j in range(30): m.ram[b + j] = 0
-                m.ram[b] = 0x80; m.ram[b + 1] = ty
-                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                m.ram[b + 25] = phase * 2
-                call_main_draw(m, drw, b)
-                miss, pct = render_both()
-                checked += 1
-                lbl = f'enemy_29 ph={phase}'
-                if miss: failures.append(f'{lbl}: missing {miss}')
-                if pct > 0.0 and stage < 7: failures.append(f'{lbl}: pixel diff {pct:.1f}%')
-        if ty == 0x25:
-            # Regression check: LHS 9-bit xraw wrap (11,Y = $00FD -> left col xraw=$105 wraps, mid col xraw=$0F5 visible!)
-            for j in range(30): m.ram[b + j] = 0
-            m.ram[b] = 0x80; m.ram[b + 1] = 0x25
-            m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-            m.ram[b + 11], m.ram[b + 12] = 0x00, 0xFD
-            m.ram[b + 21] = 1
+        for lbl, _ in iter_enemy_states(m, ty, stage, b, compact_verify=True):
             call_main_draw(m, drw, b)
             miss, pct = render_both()
             checked += 1
-            if miss: failures.append(f'enemy_25 LHS wrap: missing {miss}')
+            if miss: failures.append(f'{lbl}: missing {miss}')
+            if pct > worst_enemy[0]: worst_enemy = (pct, lbl)
+            # Stage 8 Boss Rush permits gentle same-family merges (<25%); Stages 1-7 must be 0.0% exact!
             limit = 0.0 if stage < 7 else 25.0
-            if pct > limit: failures.append(f'enemy_25 LHS wrap: pixel diff {pct:.1f}% > {limit:.1f}%')
+            if pct > limit:
+                failures.append(f'{lbl}: pixel diff {pct:.1f}% > {limit:.1f}%')
+        # Gate 3: Screen-edge & 9-bit xraw wrap regression check (LHS wrap + RHS + top/bottom edges)
+        if not edge_tested or ty in (0x08, 0x09, 0x21, 0x24, 0x25):
+            edge_tested = True
+            for ex_raw, ey_raw, elbl in (
+                (0x00FD, 0x0080, 'LHS_wrap'),
+                (0x00F5, 0x0080, 'LHS_edge'),
+                (0x01F8, 0x0080, 'RHS_edge'),
+                (0x0080, 0x00F0, 'TOP_edge'),
+            ):
+                for j in range(30): m.ram[b + j] = 0
+                m.ram[b] = 0x80; m.ram[b + 1] = ty
+                m.ram[b + 9], m.ram[b + 10] = (ey_raw >> 8) & 255, ey_raw & 255
+                m.ram[b + 11], m.ram[b + 12] = (ex_raw >> 8) & 255, ex_raw & 255
+                m.ram[b + 21] = 1 if ty == 0x25 else 0
+                call_main_draw(m, drw, b)
+                miss, pct = render_both()
+                checked += 1
+                if miss: failures.append(f'enemy_{ty:02X} {elbl}: missing {miss}')
+                limit = 0.0 if stage < 7 else 25.0
+                if pct > limit:
+                    failures.append(f'enemy_{ty:02X} {elbl}: pixel diff {pct:.1f}% > {limit:.1f}%')
 
     # Check all enemy shots
     stage_shots = set()

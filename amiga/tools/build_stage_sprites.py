@@ -29,6 +29,7 @@ from oscar_emu import Oscar, W_RGB
 import annotate as A, dis6809 as D
 sys.path.insert(0, HERE)
 from hudconv import HudRecorder
+from enemy_spec import ENEMY_SHOTS, get_stage_types, iter_enemy_states
 import numpy as np
 
 def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col, counts=None):
@@ -247,30 +248,7 @@ def main():
     main_syms = {s.name: a for a, s in spaces['main'].items()}
     smem = D.build(romdir, 'sub')
     mmem = D.build(romdir, 'main')
-    stage_types = set()
-    fls_by_ty = {}
-    strips = smem.w(sub_syms['spawn_lists'] + 2 * stage)
-    for strip in range(8):
-        p = smem.w(strips + 2 * strip)
-        if 0x4000 <= p and not smem.b(p) & 0x80:
-            for k in range(smem.b(p)):
-                fl, ty = smem.b(p + 3 + 4 * k), smem.b(p + 4 + 4 * k)
-                stage_types.add(ty & 0x7F)
-                fls_by_ty.setdefault(ty & 0x7F, set()).add(fl)
-    # Also include spawn_timed enemy types for this stage (sub $D91F: 8 strip pairs of (enemy_type, timing_idx))
-    timed_tbl = smem.w(0xD91F + 2 * stage)
-    for i in range(8):
-        b0 = smem.b(timed_tbl + 2 * i)
-        if b0 < 0x80 and b0 < 44:
-            stage_types.add(b0)
-    # Stage end bosses (from sub spawn_stage_special_tab $5FB2)
-    BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
-    stage_types |= BOSS_TYPES.get(stage, set())
-    # Dynamically spawned sub-enemies (e.g. enemy_15 -> 0x14, enemy_17 -> 0x10, enemy_21 -> 0x0A, enemy_0F -> 0x13, enemy_25 -> 0x29)
-    SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}, 0x25: {0x29}}
-    for sp_ty, children in SUB_SPAWNS.items():
-        if sp_ty in stage_types:
-            stage_types |= children
+    stage_types, fls_by_ty = get_stage_types(smem, sub_syms, stage)
     # Ensure enemy_05 (grenade thrower) kneeling/aiming frame 5 (BBF7[5]=0x15A / BC01[5]=0x158) is always present L & R!
     if 5 in stage_types:
         for pair in ((0x15A, 0x158, 1, 0, 0), (0x158, 0x15A, 1, 1, 0)):
@@ -348,120 +326,34 @@ def main():
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
-    # 2b. Exhaustively invoke each stage enemy's arcade main-CPU draw routine across all valid
-    #     animation frames (21,Y), sub-parts (enemy_08 mace/chain, enemy_1A/1B turrets & stem),
-    #     and enemy shots so rare/RNG-gated poses (e.g. enemy_08 crouching/standing mace attacks,
-    #     enemy_0B walking/crouching/boomerang) are NEVER missing!
-    ENEMY_FRAMES = {
-        0x00: 5, 0x01: 5, 0x02: 6, 0x03: 3, 0x04: 9, 0x05: 10, 0x06: 5,
-        0x07: 6, 0x08: 9, 0x09: 5, 0x0B: 6, 0x0C: 6, 0x0D: 5, 0x0E: 5,
-        0x10: 8, 0x14: 5, 0x21: 5, 0x25: 17,
-    }
-    ENEMY_SHOTS = {
-        0x01: (0,), 0x02: (0,), 0x03: (8,), 0x04: (0x0B,), 0x05: (2,),
-        0x06: (1,), 0x07: (8,), 0x09: (1,), 0x0B: (7,), 0x0C: (0, 1),
-        0x0D: (1,), 0x0E: (1,), 0x0F: (0,), 0x10: (0,), 0x11: (3,),
-        0x18: (0,), 0x19: (5, 2), 0x1A: (6, 2), 0x1B: (6, 2), 0x1F: (2,),
-        0x20: (0, 2), 0x21: (1,), 0x23: (0, 8), 0x24: (4, 0x0A),
-        0x26: (2, 0x0A), 0x28: (0,), 0x29: (0,), 0x2B: (0,),
-    }
+    # 2b. Exhaustively invoke EVERY stage enemy's arcade main-CPU draw routine across 100% of
+    #     its valid states (via shared enemy_spec.py: all 41 active enemy/boss types + shots)
+    #     so rare/RNG-gated poses are NEVER missing!
     m.restore(blob)
     b = 0x02D6
     for ty in sorted(stage_types):
         if ty >= 44: continue
         drw = mmem.w(main_syms['enemy_draw_tab'] + 2 * ty)
         if drw < 0x8000: continue
-        n_frames = ENEMY_FRAMES.get(ty)
-        if n_frames is not None:
-            for dir_b in (0x00, 0x10):
-                tc, tt, tw = set(), set(), set()
-                for fr in range(n_frames):
-                    for j in range(30): m.ram[b + j] = 0
-                    m.ram[b] = 0x80 | dir_b
-                    m.ram[b + 1] = ty
-                    m.ram[b + 6], m.ram[b + 7] = 0x01, 0x00
-                    m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                    m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                    m.ram[b + 21] = fr
-                    if ty == 0x08 and fr in (6, 8):
-                        # Attach extended spiked mace + chain record at $05A5
-                        mc = 0x05A5
-                        for j in range(15): m.ram[mc + j] = 0
-                        m.ram[mc] = 0x80
-                        mx = 0x00C0 if dir_b == 0x00 else 0x0140
-                        m.ram[mc + 4], m.ram[mc + 5] = (mx >> 8) & 255, mx & 255
-                        m.ram[mc + 7], m.ram[mc + 8] = 0x00, 0x80
-                        m.ram[mc + 9], m.ram[mc + 10] = 0x00, 0x80
-                        m.ram[b + 26], m.ram[b + 27] = (mc >> 8) & 255, mc & 255
-                    if ty == 0x21 and fr == 1:
-                        # Sweep eye-blink phases (25,Y bits 5..3 -> codes $0389..$038D)
-                        for blink in range(0, 64, 8):
-                            m.ram[b + 25] = blink
-                            call_main_draw(m, drw, b)
-                            collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
-                    else:
-                        call_main_draw(m, drw, b)
-                        collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
-                for it in tc: counts[('c', it)] += 10
-                for it in tt: counts[('t', it)] += 10
-                for it in tw: counts[('w', it)] += 10
-                if ty in DIRECTIONAL_TYPES:
-                    dir_mirror_c |= {it for it in tc if it[0] >= 0xC0 and it[3] == 0}
-                    dir_mirror_t |= {it for it in tt if it[0] >= 0xC0 and it[3] == 0}
-                    dir_mirror_w |= {it for it in tw if it[0] >= 0xC0 and it[1] >= 0xC0 and it[4] == 0}
-                if dir_b == 0x10:
-                    nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
-                    enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
-                cells |= tc; tall_cells |= tt; wide_cells |= tw
-        elif ty in (0x1A, 0x1B):
-            tc, tt, tw = set(), set(), set()
-            for orient in range(4):
-                for j in range(30): m.ram[b + j] = 0
-                m.ram[b] = 0x80
-                m.ram[b + 1] = ty
-                m.ram[b + 3], m.ram[b + 4] = 0x00, 0x40
-                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                if ty == 0x1B:
-                    m.ram[b + 13], m.ram[b + 14] = 0x00, 0x80  # extended stem ($0238)
-                m.ram[b + 27] = orient
-                call_main_draw(m, drw, b)
-                collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
-            for it in tc: counts[('c', it)] += 10
-            cells |= tc; tall_cells |= tt; wide_cells |= tw
-        elif ty == 0x24:
-            # Dragon boss (Stages 3 & 8): sweeps wing phase (ram[0x1C]), body/head (21,Y=0..2), leg/tail (26,Y=0..3)
-            tc, tt, tw = set(), set(), set()
-            for dir_b in (0x00, 0x10):
-                for wing in range(0, 24, 4):
-                    for b21 in range(3):
-                        for b26 in range(4):
-                            for j in range(30): m.ram[b + j] = 0
-                            m.ram[0x1C] = wing
-                            m.ram[b] = 0x80 | dir_b
-                            m.ram[b + 1] = ty
-                            m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                            m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                            m.ram[b + 21] = b21
-                            m.ram[b + 26] = b26
-                            call_main_draw(m, drw, b)
-                            collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+        tc0, tt0, tw0 = set(), set(), set()
+        tc1, tt1, tw1 = set(), set(), set()
+        for _, dir_b in iter_enemy_states(m, ty, stage, b):
+            call_main_draw(m, drw, b)
+            if dir_b == 0x10:
+                collect_sprbuf(m, tc1, tt1, tw1, codes_by_col, counts)
+            else:
+                collect_sprbuf(m, tc0, tt0, tw0, codes_by_col, counts)
+        for tc, tt, tw, dir_b in ((tc0, tt0, tw0, 0x00), (tc1, tt1, tw1, 0x10)):
             for it in tc: counts[('c', it)] += 10
             for it in tt: counts[('t', it)] += 10
             for it in tw: counts[('w', it)] += 10
-            cells |= tc; tall_cells |= tt; wide_cells |= tw
-        elif ty == 0x29:
-            tc, tt, tw = set(), set(), set()
-            for phase in range(8):
-                for j in range(30): m.ram[b + j] = 0
-                m.ram[b] = 0x80
-                m.ram[b + 1] = ty
-                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
-                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
-                m.ram[b + 25] = phase * 2
-                call_main_draw(m, drw, b)
-                collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
-            for it in tc: counts[('c', it)] += 10
+            if ty in DIRECTIONAL_TYPES:
+                dir_mirror_c |= {it for it in tc if it[0] >= 0xC0 and it[3] == 0}
+                dir_mirror_t |= {it for it in tt if it[0] >= 0xC0 and it[3] == 0}
+                dir_mirror_w |= {it for it in tw if it[0] >= 0xC0 and it[1] >= 0xC0 and it[4] == 0}
+            if dir_b == 0x10:
+                nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
+                enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
             cells |= tc; tall_cells |= tt; wide_cells |= tw
 
     stage_shots = set()
@@ -620,15 +512,15 @@ def main():
     #    Deduplicate horizontal mirrors via HFLIP_BIT (0x4000) in spr.lut, resolved at runtime
     #    by scene.c's 20 KB Chip-RAM H-flip cache (bob_hflip_into in bobs.s). This cuts bobs.bank
     #    nearly in half so Stages 1-7 need ZERO pixel merges and 100% exact sprites!
-    #    Check 1 MB Chip-only floppy budget (~337KB free after display/HUD/audio, minus
-    #    16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~8KB DOS/OFS headroom = 255.6KB total chip).
+    #    Check 1 MB Chip-only floppy budget (~337.5KB free after display/HUD/audio, minus
+    #    16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~4.5KB DOS/OFS headroom = 259.6KB total chip).
     FLIP_CACHE_CHIP = 16 * 1024
     HFLIP_BIT = 0x4000
     fixed_chip = 0
     for fn in ('stage.bank', 'front.bank'):
         fp = os.path.join(outdir, fn)
         if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
-    BOB_BUDGET = max(120000, 337000 - fixed_chip - 65000 - FLIP_CACHE_CHIP)
+    BOB_BUDGET = max(120000, 337500 - fixed_chip - 61500 - FLIP_CACHE_CHIP)
 
     def build_bobs(alias_fy1=False, prune_dup_cols=False, split_asym_wide=False):
         bobs = []       # list of (piece_array)
@@ -686,7 +578,7 @@ def main():
                 tx, ty, bid = c_res[(cd, fx, fy)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
-            if alias_fy1 and fy == 1 and cd != 0x3F and (cd, fx, 0) in c_res:
+            if alias_fy1 and fy == 1 and cd not in (0x3F, 0x41B, 0x41E) and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue

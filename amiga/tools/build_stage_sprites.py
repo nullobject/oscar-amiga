@@ -599,14 +599,15 @@ def main():
     #    Deduplicate horizontal mirrors via HFLIP_BIT (0x4000) in spr.lut, resolved at runtime
     #    by scene.c's 20 KB Chip-RAM H-flip cache (bob_hflip_into in bobs.s). This cuts bobs.bank
     #    nearly in half so Stages 1-7 need ZERO pixel merges and 100% exact sprites!
-    #    Check 1 MB Chip-only budget (stage.bank + front.bank + bobs.bank + 20KB flip cache + ~47KB any <= 321KB).
-    FLIP_CACHE_CHIP = 20 * 1024
+    #    Check 1 MB Chip-only floppy budget (~337KB free after display/HUD/audio, minus
+    #    16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~8KB DOS/OFS headroom = 255.6KB total chip).
+    FLIP_CACHE_CHIP = 16 * 1024
     HFLIP_BIT = 0x4000
     fixed_chip = 0
     for fn in ('stage.bank', 'front.bank'):
         fp = os.path.join(outdir, fn)
         if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
-    BOB_BUDGET = max(120000, 321000 - fixed_chip - 47000 - FLIP_CACHE_CHIP)
+    BOB_BUDGET = max(120000, 337000 - fixed_chip - 65000 - FLIP_CACHE_CHIP)
 
     def build_bobs(alias_fy1=False, prune_dup_cols=False, split_asym_wide=False):
         bobs = []       # list of (piece_array)

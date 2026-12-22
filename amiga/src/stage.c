@@ -19,6 +19,7 @@
 #endif
 
 extern struct Custom custom;
+bool stage_not_found;
 
 #define PACK_MAGIC 0x4f534352 // 'OSCR'
 #define PACK_VERSION 2
@@ -79,6 +80,7 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   struct PackHeaderCommon head;
   uint32_t sizes[PACK_SECTIONS_MAX];
   uint32_t comp[2] = {0, 0};
+  stage_not_found = false;
   if (number < 1 || number > 9) return false;
 #if defined(LIVE_GAME)
   static char name_cur[] = "live0.pak";
@@ -102,7 +104,10 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   name[5] = (char)('0' + number);
   BPTR file = Open((STRPTR)name, MODE_OLDFILE);
 #endif
-  if (!file) return false;
+  if (!file) {
+    stage_not_found = true;
+    return false;
+  }
   bool ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC &&
             (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ) &&
             head.bpp == NB_BPP && head.number == number;

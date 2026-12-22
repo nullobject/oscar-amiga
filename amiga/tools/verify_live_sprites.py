@@ -44,10 +44,11 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
     bank_data = open(os.path.join(d, 'bobs.bank'), 'rb').read()
     amiga = struct.unpack('>32H', open(os.path.join(d, 'stage.pal'), 'rb').read())
 
-    # Check Chip RAM budget (including 20 KB H-flip cache)
+    # Check 1 MB Chip-only floppy budget (~337KB free after display/HUD/audio, minus
+    # 16KB flip cache, ~48KB any_mem, ~9KB stage_mem, ~8KB DOS/OFS headroom)
     fixed = os.path.getsize(os.path.join(d, 'stage.bank')) + os.path.getsize(os.path.join(d, 'front.bank'))
     bobs_sz = len(bank_data)
-    budget = max(120000, 321000 - fixed - 47000 - 20 * 1024)
+    budget = max(120000, 337000 - fixed - 65000 - 16 * 1024)
 
     code_ofs = struct.unpack('>2048H', lut_data[0:4096])
     tall_ofs = struct.unpack('>1024H', lut_data[4096:6144])

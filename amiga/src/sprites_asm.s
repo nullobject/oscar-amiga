@@ -86,13 +86,17 @@ _sprites_build_live:
         move.w  4(a0),d2                ; d2 = spr[offs + 2]
 
         ; want_key (bits 5..2 = col, bit 1 = fy, bit 0 = fx) -> d7.b
+        ; Bit 15 of d7.w is set when col == 12 (arcade solid-white hit flash)
         move.w  d2,d7
         rol.w   #6,d7                   ; bits 15..12 -> bits 5..2
         and.w   #$003C,d7
-        move.w  d0,d3
+        cmp.w   #$0030,d7               ; col == 12 (solid-white hit flash)?
+        bne.s   .no_fl
+        or.w    #$8000,d7
+.no_fl: move.w  d0,d3
         rol.w   #3,d3                   ; bits 14..13 -> bits 1..0
         and.w   #3,d3
-        or.b    d3,d7                   ; d7.b = want_key (0..63)
+        or.b    d3,d7                   ; d7.b = want_key (0..63), d7.w bit 15 = flash
 
         ; ---- ULTRA-FAST PATH: consecutive w=1, h=2 horizontal 32x32 pair! ----
         ; Check (d0 & $1E00) == $0800 (h==2, w==1) and next entry exists (a0+8 < a4)
@@ -221,7 +225,11 @@ _sprites_build_live:
         add.w   a6,d0                   ; + base_y
         move.w  d0,(a1)+                ; dst[1] = wy
 
-        move.w  4(a4),(a1)+             ; dst[2] = bid
+        move.w  4(a4),d0                ; bid
+        tst.w   d7
+        bpl.s   .w_nf
+        or.w    #$8000,d0               ; flag solid-white hit flash for bobs_draw
+.w_nf:  move.w  d0,(a1)+                ; dst[2] = bid
         addq.w  #1,d6
 
 .w_skip_pair:
@@ -350,7 +358,11 @@ _sprites_build_live:
         add.w   a6,d0                   ; + base_y
         move.w  d0,(a1)+                ; dst[1] = wy
 
-        move.w  2(a4),(a1)+             ; dst[2] = bid
+        move.w  2(a4),d0                ; bid
+        tst.w   d7
+        bpl.s   .t_nf
+        or.w    #$8000,d0               ; flag solid-white hit flash for bobs_draw
+.t_nf:  move.w  d0,(a1)+                ; dst[2] = bid
         addq.w  #1,d6
 
         move.l  (sp)+,a4
@@ -435,7 +447,11 @@ _sprites_build_live:
         add.w   a6,d0                   ; + base_y
         move.w  d0,(a1)+                ; dst[1] = wy
 
-        move.w  2(a4),(a1)+             ; dst[2] = bid
+        move.w  2(a4),d0                ; bid
+        tst.w   d7
+        bpl.s   .c_nf
+        or.w    #$8000,d0               ; flag solid-white hit flash for bobs_draw
+.c_nf:  move.w  d0,(a1)+                ; dst[2] = bid
         addq.w  #1,d6
 
         move.l  (sp)+,a4

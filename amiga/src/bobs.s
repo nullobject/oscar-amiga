@@ -189,6 +189,7 @@ _bobs_draw:
         lsr.w   #4,d0                   ; d0 = first word
         cmp.w   #BUF_WORDS,d0
         bhs     .next
+        bclr    #15,d2                  ; bit 15 = hit-flash flag (read back from -2(a0))
         lsl.w   #4,d2                   ; * BI_SIZEOF
         lea     (a3,d2.w),a1            ; a1 = bob info
         move.w  BI_W(a1),d4             ; d4 = bob width in words
@@ -274,6 +275,8 @@ _bobs_draw:
         add.l   BI_IMG(a1),d2           ; d2 = image
 
         BLITWAIT
+        tst.w   -2(a0)                  ; bit 15 of bob id set = solid-white hit flash?
+        bmi.s   .flash
         move.w  d3,BLTCON1(a5)
         or.w    #$0fca,d3               ; A mask, B image, C and D the buffer
         move.w  d3,BLTCON0(a5)
@@ -287,6 +290,52 @@ _bobs_draw:
         move.w  d4,BLTAMOD(a5)
         move.w  d0,BLTDMOD(a5)
         BLITGO  d1
+        bra     .after_blit
+
+        ; Zero-Chip-RAM solid-white hit flash (arcade col 12 -> Amiga white index 1 = 0b00001):
+        ; Pass 1: D = ~A & C across all NB_BPP planes (clears bob silhouette to 0)
+        ; Pass 2: D =  A | C across plane 0 only (stamps silhouette in solid white index 1)
+.flash: clr.w   BLTCON1(a5)
+        move.w  d3,d2
+        or.w    #$0b0a,d2               ; A mask, C and D the buffer, D = ~A & C
+        move.w  d2,BLTCON0(a5)
+        move.w  d6,BLTALWM(a5)
+        move.l  d7,BLTCPT(a5)
+        move.l  d5,BLTAPT(a5)
+        move.l  d7,BLTDPT(a5)
+        move.w  d0,BLTCMOD(a5)
+        move.w  d4,BLTAMOD(a5)
+        move.w  d0,BLTDMOD(a5)
+        BLITGO  d1
+
+        ; Set up Pass 2 while Pass 1 runs on the blitter
+        move.w  RC_H(a2),d1
+        lsl.w   #6,d1
+        or.w    RC_WORDS(a2),d1         ; 1 plane only
+        add.w   #(NB_BPP-1)*BUF_STRIDE,d0
+        move.w  BI_W(a1),d2
+        add.w   d2,d2                   ; BI_W * 2 bytes per plane row
+        if      NB_BPP=5
+        lsl.w   #2,d2                   ; * 4 skipped mask planes
+        else
+        move.w  d2,d6
+        add.w   d2,d2
+        add.w   d6,d2                   ; * 3 skipped mask planes (4bpp)
+        endc
+        add.w   d2,d4
+        or.w    #$0bfa,d3               ; A mask, C and D the buffer, D = A | C
+
+        BLITWAIT
+        move.w  d3,BLTCON0(a5)
+        move.l  d7,BLTCPT(a5)
+        move.l  d5,BLTAPT(a5)
+        move.l  d7,BLTDPT(a5)
+        move.w  d0,BLTCMOD(a5)
+        move.w  d4,BLTAMOD(a5)
+        move.w  d0,BLTDMOD(a5)
+        BLITGO  d1
+
+.after_blit:
 
         ; While that blit runs, its rect joins the erase list. If it and the rect before it
         ; (usually a neighbour: the arcade lists an object's sprites together)

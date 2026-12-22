@@ -168,18 +168,23 @@ def build_opl_patch_waves(rom, pptr, is_bass):
 
     # Choose wavetable length and exact integer harmonic pair (km, kc):
     # - Bass (v==0): 32-byte 1-cycle wave, per_shift=1 (plays at per16 >> 1 -> exact pitch)
-    # - 2-cycle sub-harmonic Arp/Lead (mMUL < cMUL with ratio ~2, e.g. 0.5:1, 1:2, 7:2):
+    # - Exact half-integer ratio Arp/Lead (0.5:1, 1:2, 7:2):
     #   32-byte 2-cycle wave, per_shift=0 (plays at per16 -> exact pitch + true sub-harmonic!)
-    # - Standard Arp/Lead: 16-byte 1-cycle wave, per_shift=0 (works up to MIDI 93 >= per 124)
+    # - Standard Arp/Lead (mMUL >= cMUL): 16-byte 1-cycle wave, per_shift=0
+    # - High carrier/mod Lead (e.g. 0xE0DA 1:6, 0xE0F5 0.5:5): anchor carrier at kc=1 so
+    #   sustained melody notes never jump pitch up an octave+fifth when modulator decays,
+    #   and apply the high ratio as modulator shimmer (km=5..6).
+    half_r = 2.0 * mmul / cmul
+    half_ri = int(round(half_r))
     if is_bass:
         n_samples = 32
         per_shift = 1
         km = max(1.0, round(mmul / cmul))
         kc = 1.0
-    elif mmul < cmul and (cmul / mmul) <= 3.6 and abs((2.0 * mmul / cmul) - round(2.0 * mmul / cmul)) < 0.05:
+    elif abs(half_r - half_ri) < 0.05 and (half_ri % 2 == 1) and 1 <= half_ri <= 9:
         n_samples = 32
         per_shift = 0
-        km = float(round(2.0 * mmul / cmul))
+        km = float(half_ri)
         kc = 2.0
     elif mmul >= cmul:
         n_samples = 16
@@ -187,12 +192,10 @@ def build_opl_patch_waves(rom, pptr, is_bass):
         km = float(min(7, max(1, round(mmul / cmul))))
         kc = 1.0
     else:
-        # High carrier/mod ratio (e.g. 0xE0DA 1:6, 0xE0F5 0.5:5, 0xE026 12:7):
-        # fundamental period is modulator cycle; clamp carrier harmonic within 16B Nyquist
         n_samples = 16
         per_shift = 0
-        km = 1.0
-        kc = float(min(5, max(2, round(cmul / mmul))))
+        km = float(min(6, max(2, round(cmul / mmul))))
+        kc = 1.0
 
     # Attack snapshot = initial modulator TL; Sustain = after modulator decay toward SL
     # (cap effective decay at +36 dB if mDR is moderate so sustain still keeps FM warmth)

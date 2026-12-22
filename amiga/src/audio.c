@@ -31,8 +31,18 @@ uint32_t audio_triggers;
 static uint8_t ch_ticks[4];
 static uint8_t ch_prio[4];
 static uint8_t ch_arm_silence[4];
+static uint8_t bgm_dma_off_mask;
 static uint8_t audio_muted;
 static uint8_t audio_paused;
+
+/* Wait >= 1 full scanline (~64 us) so Paula's audio DMA state machine sees DMA=0
+ * before re-enabling a channel with a new ac_ptr/ac_len (2 line edges >= 1 line). */
+static void paula_dma_wait(void) {
+  uint16_t l0 = BEAM_LINE();
+  while (BEAM_LINE() == l0) continue;
+  l0 = BEAM_LINE();
+  while (BEAM_LINE() == l0) continue;
+}
 
 /* 3-voice BGM sequencer state (AUD0=Bass, AUD1=Arp, AUD2=Lead) */
 struct BgmVoice {
@@ -87,7 +97,7 @@ static void bgm_start_cmd(uint8_t cmd) {
   if (idx < 0) return;
 
   bgm_cur = idx;
-  bgm_acc = 0;
+  bgm_acc = 256;
   for (uint8_t v = 0; v < 3; v++) {
     bgm_v[v].base = bgm_songs[idx].voice_ofs[v];
     bgm_v[v].pos = 0;
@@ -164,6 +174,17 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
 static void bgm_apply_hw(void) {
   if (bgm_cur < 0 || audio_muted || audio_paused) return;
 
+  if (bgm_dma_off_mask) {
+    for (uint8_t v = 0; v < 3; v++) {
+      if ((bgm_dma_off_mask & (1U << v)) && ch_ticks[v] == 0 &&
+          bgm_v[v].dirty && bgm_v[v].note > 0 && bgm_v[v].note < 96) {
+        paula_dma_wait();
+        break;
+      }
+    }
+    bgm_dma_off_mask = 0;
+  }
+
   for (uint8_t v = 0; v < 3; v++) {
     if (ch_ticks[v] > 0) continue;
     struct BgmVoice *bv = &bgm_v[v];
@@ -212,6 +233,7 @@ bool audio_init(void) {
   audio_paused = 0;
   audio_triggers = 0;
   bgm_cur = -1;
+  bgm_dma_off_mask = 0;
   for (uint8_t c = 0; c < 4; c++) {
     ch_ticks[c] = 0;
     ch_prio[c] = 0;
@@ -236,7 +258,13 @@ void audio_pause(bool paused) {
   audio_paused = paused ? 1 : 0;
   if (audio_paused) {
     custom.dmacon = DMAF_AUD0 | DMAF_AUD1 | DMAF_AUD2 | DMAF_AUD3;
-    for (uint8_t c = 0; c < 4; c++) custom.aud[c].ac_vol = 0;
+    for (uint8_t c = 0; c < 4; c++) {
+      custom.aud[c].ac_vol = 0;
+      ch_ticks[c] = 0;
+      ch_prio[c] = 0;
+      ch_arm_silence[c] = 0;
+    }
+    bgm_dma_off_mask = 0x07;
   } else if (!audio_muted && bgm_cur >= 0) {
     for (uint8_t v = 0; v < 3; v++) bgm_v[v].dirty = 1;
     bgm_apply_hw();
@@ -257,6 +285,7 @@ bool audio_toggle_mute(void) {
       ch_prio[c] = 0;
       ch_arm_silence[c] = 0;
     }
+    bgm_dma_off_mask = 0x07;
   } else if (!audio_paused && bgm_cur >= 0) {
     for (uint8_t v = 0; v < 3; v++) bgm_v[v].dirty = 1;
     bgm_apply_hw();
@@ -305,8 +334,7 @@ static void start_sfx(const struct SfxEntry *sc) {
   if (!found_free || was_bgm) {
     custom.dmacon = bit;
     custom.aud[best].ac_vol = 0;
-    uint16_t l0 = BEAM_LINE();
-    while (BEAM_LINE() == l0) continue;
+    paula_dma_wait();
   }
 
   custom.aud[best].ac_ptr = (UWORD *)(sfx_chip_data + sc->ofs);
@@ -335,7 +363,10 @@ void audio_play(uint8_t id) {
         ch_ticks[c] = 0;
         ch_prio[c] = 0;
         ch_arm_silence[c] = 0;
-        if (c < 3 && bgm_cur >= 0) bgm_v[c].dirty = 1;
+        if (c < 3 && bgm_cur >= 0) {
+          bgm_v[c].dirty = 1;
+          bgm_dma_off_mask |= (uint8_t)(1U << c);
+        }
       }
     }
     return;
@@ -366,7 +397,10 @@ void audio_update(void) {
         ch_prio[c] = 0;
         custom.dmacon = (uint16_t)(1U << c);
         custom.aud[c].ac_vol = 0;
-        if (c < 3 && bgm_cur >= 0) bgm_v[c].dirty = 1;
+        if (c < 3 && bgm_cur >= 0) {
+          bgm_v[c].dirty = 1;
+          bgm_dma_off_mask |= (uint8_t)(1U << c);
+        }
       }
     }
   }

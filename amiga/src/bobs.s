@@ -227,10 +227,9 @@ _bobs_draw:
         move.w  d0,RC_WORD(a2)
         move.w  d5,RC_WORDS(a2)
         movem.l d2-d5/a1,-(sp)
-        bsr     scan_rect               ; may shorten the rect, or find it hidden
+        bsr     scan_rect               ; may shorten the rect, or find it hidden (preserves a5)
         movem.l (sp)+,d2-d5/a1
         move.l  V_BOB_INFO(a4),a3
-        lea     $dff000,a5
         tst.w   d7
         bmi     .next                   ; wholly behind solid tiles: nothing to draw
         beq.s   .whole
@@ -520,9 +519,9 @@ scan_rect:
         ROWOFS  d6
         add.w   d6,d4                   ; d4 = the first row's offset in the bit rows
 
-        lea     _front_any,a5           ; the usual case first: no front cell
-        add.w   d4,a5                   ; under the rect at all
-        move.l  a5,a3
+        lea     _front_any,a3           ; the usual case first: no front cell
+        add.w   d4,a3                   ; under the rect at all (a5 untouched!)
+        move.l  a3,a1
         move.w  d1,d6
         sub.w   d0,d6
 .any:   move.l  (a3),d7
@@ -532,7 +531,9 @@ scan_rect:
         dbra    d6,.any
         moveq   #0,d7
         rts
-.some:  moveq   #0,d7
+.some:  move.l  a5,-(sp)                ; preserve a5 ($dff000) only when front tiles hit!
+        move.l  a1,a5
+        moveq   #0,d7
         swap    d6
         tst.w   d6
         bne     .mark2
@@ -552,6 +553,7 @@ scan_rect:
         cmp.w   d0,d1
         bge.s   .bot
         moveq   #-1,d7                  ; every row is: the bob is hidden
+        move.l  (sp)+,a5
         rts
 .top:   lea     _front_solid,a3         ; and the first? (the last is not, so this ends)
         add.w   d4,a3
@@ -638,9 +640,11 @@ scan_rect:
         dbra    d1,.row
         move.l  a1,V_FRONT_NEXT(a4)
         move.w  (sp)+,d7
+        move.l  (sp)+,a5
 .out:   rts
 
-.wide:  lea     _front_ones,a5          ; more columns than one long of bits holds:
+.wide:  move.l  a5,-(sp)
+        lea     _front_ones,a5          ; more columns than one long of bits holds:
         moveq   #-1,d5                  ; look at every cell, shorten nothing
         moveq   #0,d7
         bra     .mark2

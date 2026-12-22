@@ -564,15 +564,37 @@ int main(void) {
       tick = 2;
     }
 
-    /* Mix raster beam into arcade RNG */
+    /* Phase 1 (starts at SYNC_LINE = 294):
+     * Run CPU-only HUD sync + MXC06 sprite translation during the last 16 display lines
+     * (294..310) so scene_begin() + scene_bobs() hit VBlank #1 (lines 310..35) squarely
+     * at 2.67x Blitter speed! */
+    uint32_t td0 = clock_tick();
+#if !defined(NOHUD)
+    hud_sync_ram(oscar_ram);
+    hud_draw_limit(12);
+#endif
+    uint32_t th1 = clock_tick();
+    cam_x = (int16_t)oscar_scroll_x;
+    cam_y = (int16_t)(oscar_scroll_y + 8);
+    uint32_t td2 = clock_tick();
+    uint16_t nbobs = sprites_build_live(stage.spr_lut, oscar_ram + 0x3000, oscar_ram[0x40], cam_x, cam_y);
+    uint32_t td_conv = clock_tick();
+    scene_begin(cam_x, cam_y);
+    scene_bobs(live_recs, nbobs);
+    scene_end();
+    blit_wait();
+    uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
+
+    /* Phase 2 (runs during active display where 68000 only loses ~25% bus speed):
+     * Advance game logic by 2 ticks for the NEXT picture. */
     oscar_ram[0x1D] ^= (uint8_t)BEAM_LINE();
 
-    /* Tick 1 (logic only: skips sprites_build & sprite DMA, ~100 lines) */
+    /* Tick 1 (logic only: skips sprites_build & sprite DMA) */
     uint32_t tl0 = clock_tick();
     step_game_tick(tick++, 1);
     uint16_t lg1 = (uint16_t)(clock_tick() - tl0);
 
-    /* Tick 2 (runs right before drawing so sprites & camera are fresh; reads $3000 directly).
+    /* Tick 2 (builds fresh sprites & camera for next picture; reads $3000 directly).
      * Arcade post-hit invulnerability blink tests bit 0 of ram[0x43] (30 Hz at 60 fps), which
      * stays stuck even/odd when stepping 2 ticks per 25 fps picture; map bit 0 to (pictures & 1)
      * during Tick 2 so Oscar blinks cleanly at 12.5 Hz while preserving the exact countdown. */
@@ -580,7 +602,7 @@ int main(void) {
     uint8_t inv_orig = 0;
     if ((oscar_ram[0x7B] & 0x08) && oscar_ram[0x43] >= 2 && oscar_ram[0x43] < 0x1C) {
       inv_orig = oscar_ram[0x43];
-      oscar_ram[0x43] = (uint8_t)((inv_orig & ~1U) | (pictures & 1U));
+      oscar_ram[0x43] = (uint8_t)((inv_orig & ~1U) | ((pictures + 1U) & 1U));
     }
     step_game_tick(tick++, 0);
     if (inv_orig && (oscar_ram[0x7B] & 0x08) && oscar_ram[0x43] < 0x1C) {
@@ -588,22 +610,6 @@ int main(void) {
     }
     uint16_t lg2 = (uint16_t)(clock_tick() - tl1);
     uint16_t logic_lines = (uint16_t)(lg1 + lg2);
-
-    uint32_t td0 = clock_tick();
-#if !defined(NOHUD)
-    hud_sync_ram(oscar_ram);
-    hud_draw_limit(12);
-#endif
-    uint32_t td1 = clock_tick();
-    cam_x = (int16_t)oscar_scroll_x;
-    cam_y = (int16_t)(oscar_scroll_y + 8);
-    scene_begin(cam_x, cam_y);
-    uint32_t td2 = clock_tick();
-    uint16_t nbobs = sprites_draw_live(&stage, oscar_ram + 0x3000, oscar_ram[0x40], cam_x, cam_y);
-    uint32_t td3 = clock_tick();
-    scene_end();
-    blit_wait();
-    uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
 
     /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames.
      * If a busy frame finished slightly past SYNC_LINE (lines 294..308, still
@@ -641,8 +647,8 @@ int main(void) {
     pictures++;
     lg1_sum += lg1;
     lg2_sum += lg2;
-    hud_sum += (uint16_t)(td1 - td0);
-    sprc_sum += (uint16_t)(td3 - td2);
+    hud_sum += (uint16_t)(th1 - td0);
+    sprc_sum += (uint16_t)((td_conv - td2) + scene_phase[2]);
     draw_sum += draw_lines;
     for (short p = 0; p < SCENE_PHASES; p++) ph_sum[p] += scene_phase[p];
     bobs_sum += nbobs;

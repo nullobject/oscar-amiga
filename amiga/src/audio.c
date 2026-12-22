@@ -1,9 +1,9 @@
 /* 4-channel Amiga Paula arcade SFX + roms/ed12 BGM engine (zero-copy Chip RAM, interrupt-free).
  *
- * Channel layout:
- *   AUD0 (L): BGM Bass (YM3526 OPL 2-stage wave)  -- 4th SFX fallback (prio >= 8 only)
- *   AUD1 (R): BGM Arp/Harmony (YM3526 OPL wave)   -- 2nd SFX channel (prio >= 2, dynamic handback)
- *   AUD2 (R): BGM Lead Melody (YM3526 OPL wave)   -- 3rd SFX channel (prio >= 6 only, dynamic handback)
+ * Channel layout (balanced Amiga Paula L/R stereo):
+ *   AUD0 (L): BGM Lead Melody (YM3526 OPL wave)   -- 3rd SFX channel (prio >= 6 only, dynamic handback)
+ *   AUD1 (R): BGM Bass (YM3526 OPL 2-stage wave)  -- 4th SFX fallback (prio >= 8 only)
+ *   AUD2 (R): BGM Arp/Harmony (YM3526 OPL wave)   -- 2nd SFX channel (prio >= 2, dynamic handback)
  *   AUD3 (L): Dedicated Primary SFX Channel       -- any SFX (never touches BGM)
  *
  * SFX PCM samples (YM2203) and BGM per-patch 2-stage Attack/Sustain wavetables (YM3526 OPL)
@@ -44,7 +44,7 @@ static void paula_dma_wait(void) {
   while (BEAM_LINE() == l0) continue;
 }
 
-/* 3-voice BGM sequencer state (AUD0=Bass, AUD1=Arp, AUD2=Lead) */
+/* 3-voice BGM sequencer state indexed by Paula channel (AUD0=Lead, AUD1=Bass, AUD2=Arp) */
 struct BgmVoice {
   uint16_t base;
   uint16_t pos;
@@ -64,8 +64,10 @@ static int8_t bgm_cur = -1;
 static uint16_t bgm_acc;
 static struct BgmVoice bgm_v[3];
 
-static const uint8_t bgm_vol_hi[3] = { 32, 22, 34 };
-static const uint8_t bgm_vol_lo[3] = { 24, 15, 26 };
+/* Maps Paula channel v (0=AUD0 Lead, 1=AUD1 Bass, 2=AUD2 Arp) -> BgmSong.voice_ofs[] index (0=Bass, 1=Arp, 2=Lead) */
+static const uint8_t bgm_song_voice[3] = { 2, 0, 1 };
+static const uint8_t bgm_vol_hi[3] = { 34, 32, 22 };
+static const uint8_t bgm_vol_lo[3] = { 26, 24, 15 };
 
 static void bgm_silence_hw(void) {
   for (uint8_t v = 0; v < 3; v++) {
@@ -96,10 +98,11 @@ static void bgm_start_cmd(uint8_t cmd) {
   }
   if (idx < 0) return;
 
+  custom.adkcon = 0x00FF; /* ensure all Paula audio AM/FM modulation bits are cleared */
   bgm_cur = idx;
   bgm_acc = 256;
   for (uint8_t v = 0; v < 3; v++) {
-    bgm_v[v].base = bgm_songs[idx].voice_ofs[v];
+    bgm_v[v].base = bgm_songs[idx].voice_ofs[bgm_song_voice[v]];
     bgm_v[v].pos = 0;
     bgm_v[v].lp_sp = 0;
     bgm_v[v].rem = 0;
@@ -228,6 +231,7 @@ static void bgm_apply_hw(void) {
 }
 
 bool audio_init(void) {
+  custom.adkcon = 0x00FF; /* clear Paula audio modulation bits (USE0V1..USE3PN) */
   snd_rd = oscar_snd_wr;
   audio_muted = 0;
   audio_paused = 0;
@@ -296,10 +300,10 @@ bool audio_toggle_mute(void) {
 static void start_sfx(const struct SfxEntry *sc) {
   if (audio_muted || audio_paused) return;
 
-  static const uint8_t pref[4] = { 3, 1, 2, 0 };
+  static const uint8_t pref[4] = { 3, 2, 0, 1 };
   /* Per-channel minimum SFX priority required to borrow a playing BGM voice:
-   *   AUD3 (dedicated): 0 | AUD1 (Arp): 2 | AUD2 (Lead): 6 | AUD0 (Bass): 8 */
-  static const uint8_t bgm_steal_min[4] = { 8, 2, 6, 0 };
+   *   AUD3 (dedicated L): 0 | AUD2 (Arp R): 2 | AUD0 (Lead L): 6 | AUD1 (Bass R): 8 */
+  static const uint8_t bgm_steal_min[4] = { 6, 8, 2, 0 };
   uint8_t prio = sc->prio;
   uint8_t best = 0xFF;
   bool found_free = false;

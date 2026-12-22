@@ -7,9 +7,9 @@
  * 6-8) with live disk stage loading on 1 MB Chip-only A500.
  *
  * Controls:
- *   Joystick Port 2: Directions, Button 1 = Fire, Button 2 = Jump (or Up+Fire)
+ *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Fire, Button 2 = Power-Up
  *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
- *             Return / C / Right Alt = Select Weapon, 1 = Restart,
+ *             Return / C / Right Alt = Power-Up, 1 = Restart,
  *             F1-F8 = Jump to Stage 1-8, P = Pause, M = Mute,
  *             I = Toggle Invincibility, Esc / LMB = Quit
  *
@@ -194,8 +194,8 @@ static uint8_t read_live_in0(uint32_t tick) {
   if (joy & 0x0200) bits |= 0x04;                          /* Left */
   if (((joy >> 1) ^ joy) & 0x0001) bits |= 0x02;           /* Down */
   if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x01;    /* Up */
-  if (!(*ciaa_pra & 0x80)) bits |= 0x10;                   /* Joy Fire */
-  if (!(custom.potinp & 0x4000)) bits |= 0x20;             /* Joy Button 2 = Jump */
+  if (!(*ciaa_pra & 0x80)) bits |= 0x10;                   /* Joy Button 1 = Fire */
+  if (!(custom.potinp & 0x4000)) bits |= 0x40;             /* Joy Button 2 = Power-Up */
 
   /* Keyboard (Arrows / WASD, Ctrl/Z = Fire, Space/X = Jump, Return/C/RAlt = Weapon Select) */
   if (key_state[0x4C] || key_state[0x11]) bits |= 0x01;    /* Up / W */
@@ -259,6 +259,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
     disk_begin();
     ok = stage_change(&stage, stage_num, schip);
     disk_end();
+    custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
     if (ok) break;
 #if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
     /* If plenty of Chip RAM is free, the pack wasn't on the inserted floppy: prompt for disk swap! */

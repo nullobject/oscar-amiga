@@ -43,9 +43,9 @@ make run-adf-play
 | Input | Action |
 | --- | --- |
 | Joystick Port 2 / Arrow keys / WASD | Move & aim (Up = climb / aim up, Down = crouch) |
-| Joy Fire / `Z` / `Left Ctrl` / `Right Amiga` | Shoot |
+| Joy Button 1 / `Z` / `Left Ctrl` / `Right Amiga` | Shoot |
 | Joy Up / `X` / `Space` / `Left Alt` | Jump |
-| `C` / `Enter` | Activate weapon power-up (Oscar menu bar) |
+| Joy Button 2 / `C` / `Enter` | Activate weapon power-up (Oscar menu bar) |
 | `P` | Pause / Resume (pauses BGM & freezes playfield cleanly) |
 | `M` | Mute / Unmute Paula SFX & BGM |
 | `I` | Toggle arcade invincibility DIP (testing) |

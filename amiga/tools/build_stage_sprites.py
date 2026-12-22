@@ -429,6 +429,27 @@ def main():
                 collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
             for it in tc: counts[('c', it)] += 10
             cells |= tc; tall_cells |= tt; wide_cells |= tw
+        elif ty == 0x24:
+            # Dragon boss (Stages 3 & 8): sweeps wing phase (ram[0x1C]), body/head (21,Y=0..2), leg/tail (26,Y=0..3)
+            tc, tt, tw = set(), set(), set()
+            for dir_b in (0x00, 0x10):
+                for wing in range(0, 24, 4):
+                    for b21 in range(3):
+                        for b26 in range(4):
+                            for j in range(30): m.ram[b + j] = 0
+                            m.ram[0x1C] = wing
+                            m.ram[b] = 0x80 | dir_b
+                            m.ram[b + 1] = ty
+                            m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+                            m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
+                            m.ram[b + 21] = b21
+                            m.ram[b + 26] = b26
+                            call_main_draw(m, drw, b)
+                            collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+            for it in tc: counts[('c', it)] += 10
+            for it in tt: counts[('t', it)] += 10
+            for it in tw: counts[('w', it)] += 10
+            cells |= tc; tall_cells |= tt; wide_cells |= tw
         elif ty == 0x29:
             tc, tt, tw = set(), set(), set()
             for phase in range(8):

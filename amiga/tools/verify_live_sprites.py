@@ -302,6 +302,25 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                 lbl = f'turret_{ty:02X} orient={orient}'
                 if miss: failures.append(f'{lbl}: missing {miss}')
                 if pct > 0.0: failures.append(f'{lbl}: pixel diff {pct:.1f}%')
+        elif ty == 0x24:
+            for dir_b in (0x00, 0x10):
+                for b21 in range(3):
+                    for wing, b26 in ((0, 0), (4, 1), (8, 2), (12, 3), (16, 0), (20, 1)):
+                        for j in range(30): m.ram[b + j] = 0
+                        m.ram[0x1C] = wing
+                        m.ram[b] = 0x80 | dir_b; m.ram[b + 1] = ty
+                        m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+                        m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
+                        m.ram[b + 21] = b21; m.ram[b + 26] = b26
+                        call_main_draw(m, drw, b)
+                        miss, pct = render_both()
+                        checked += 1
+                        lbl = f'dragon_24 b21={b21} w={wing} b26={b26} dir={dir_b:02X}'
+                        if miss: failures.append(f'{lbl}: missing {miss}')
+                        if pct > worst_enemy[0]: worst_enemy = (pct, lbl)
+                        limit = 0.0 if stage < 7 else 25.0
+                        if pct > limit:
+                            failures.append(f'{lbl}: pixel diff {pct:.1f}% > {limit:.1f}%')
         elif ty == 0x29:
             for phase in range(8):
                 for j in range(30): m.ram[b + j] = 0

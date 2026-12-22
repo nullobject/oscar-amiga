@@ -51,6 +51,9 @@ static inline void hud_colour(uint16_t index, uint16_t rgb) {
 const uint16_t *hud_update(__reg("a0") const uint16_t *list);
 /** Draws the changed cells into the back buffer. */
 void hud_draw(void);
+/** Draws at most @p max_cells changed cells into the back buffer (0 = unlimited),
+ *  leaving any remainder queued for the next picture so HUD flashes never spike frames. */
+void hud_draw_limit(__reg("d0") uint16_t max_cells);
 /** Shows the back buffer and the colours from the next frame top, and makes
  *  the other buffer the back one. Call it on FLIP_LINE, with the playfield's flip. */
 void hud_flip(void);

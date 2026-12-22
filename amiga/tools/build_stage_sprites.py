@@ -91,6 +91,31 @@ def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col, counts=None):
                             codes_by_col.add((cd, col))
             offs += 4
 
+def call_main_draw(m, addr, y_ptr):
+    """Run an arcade main-CPU sprite draw routine directly into m.sprbuf."""
+    cpu = m.main
+    m.ram[0x3000:0x3800] = bytes(0x800)
+    m.ram[0x41] = 0
+    cpu.x = 0x3000
+    cpu.y = y_ptr
+    cpu.u = 0x0E00
+    cpu.s = 0x0E80
+    cpu.dp = 0x00
+    cpu.cc = 0x50  # mask IRQ & FIRQ
+    m.ram[0x0E03] = (y_ptr >> 8) & 255
+    m.ram[0x0E04] = y_ptr & 255
+    sentinel = 0x0000
+    cpu.pushs16(sentinel)
+    cpu.pc = addr
+    for _ in range(2000):
+        if cpu.pc == sentinel:
+            break
+        op = cpu.rd(cpu.pc)
+        cpu.pc = (cpu.pc + 1) & 0xFFFF
+        cpu.ops[op]()
+    m.sprbuf = bytes(m.ram[0x3000:0x3800])
+    m.ram[0x40] = m.ram[0x41]
+
 def main():
     romdir, palpkl, statef, stage, outdir = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
     shared = os.path.join(outdir, '..')
@@ -219,7 +244,9 @@ def main():
     # 2. Spawn every enemy type that appears on this stage (spawn_lists + spawn_timed + boss special) + pickups + death anims!
     spaces = A.load_syms(os.path.join(HERE, '..', '..', 'disasm', 'oscar.sym'))
     sub_syms = {s.name: a for a, s in spaces['sub'].items()}
+    main_syms = {s.name: a for a, s in spaces['main'].items()}
     smem = D.build(romdir, 'sub')
+    mmem = D.build(romdir, 'main')
     stage_types = set()
     fls_by_ty = {}
     strips = smem.w(sub_syms['spawn_lists'] + 2 * stage)
@@ -230,20 +257,20 @@ def main():
                 fl, ty = smem.b(p + 3 + 4 * k), smem.b(p + 4 + 4 * k)
                 stage_types.add(ty & 0x7F)
                 fls_by_ty.setdefault(ty & 0x7F, set()).add(fl)
-    # Also include spawn_timed enemy types for this stage (sub D_D91F / D_D9AF)
+    # Also include spawn_timed enemy types for this stage (sub $D91F: 8 strip pairs of (enemy_type, timing_idx))
     timed_tbl = smem.w(0xD91F + 2 * stage)
-    for i in range(16):
+    for i in range(8):
         b0 = smem.b(timed_tbl + 2 * i)
-        b1 = smem.b(timed_tbl + 2 * i + 1)
-        if b0 < 0x80:
-            tp = 0xD9AF + b1 * 8
-            for k in range(4):
-                ty = smem.b(tp + 2 * k)
-                if ty < 44:
-                    stage_types.add(ty)
+        if b0 < 0x80 and b0 < 44:
+            stage_types.add(b0)
     # Stage end bosses (from sub spawn_stage_special_tab $5FB2)
     BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
     stage_types |= BOSS_TYPES.get(stage, set())
+    # Dynamically spawned sub-enemies (e.g. enemy_15 -> 0x14, enemy_17 -> 0x10, enemy_21 -> 0x0A, enemy_0F -> 0x13)
+    SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}}
+    for sp_ty, children in SUB_SPAWNS.items():
+        if sp_ty in stage_types:
+            stage_types |= children
     # Ensure enemy_05 (grenade thrower) kneeling/aiming frame 5 (BBF7[5]=0x15A / BC01[5]=0x158) is always present L & R!
     if 5 in stage_types:
         for pair in ((0x15A, 0x158, 1, 0, 0), (0x158, 0x15A, 1, 1, 0)):
@@ -258,7 +285,10 @@ def main():
                 codes_by_col.add((cd, 5))
 
     GIANT_BOSSES = {0x0F, 0x20, 0x21, 0x24, 0x25}
-    # Non-boss enemy types whose draw routine checks facing bit 4 (guaranteed symmetric L/R animation frames!)
+    # 1- and 2-column enemy types whose draw routine checks facing bit 4 (symmetric L/R mirroring).
+    # Do NOT include 3-column bosses (0x0E, 0x21): their h=2 rows pair (col0, col1) + unpaired col2,
+    # so mirroring wide pairs (c0,c1)->(c1,c0) synthesizes bogus pairs and hides col2 from tall_ofs;
+    # step 2b already sweeps both dir_b=0x00 and dir_b=0x10 directly for them.
     DIRECTIONAL_TYPES = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
                          0x0B, 0x0C, 0x0D, 0x10, 0x11, 0x14, 0x1C}
     dir_mirror_c, dir_mirror_t, dir_mirror_w = set(), set(), set()
@@ -317,6 +347,114 @@ def main():
             m.in0 = 0xFF
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+
+    # 2b. Exhaustively invoke each stage enemy's arcade main-CPU draw routine across all valid
+    #     animation frames (21,Y), sub-parts (enemy_08 mace/chain, enemy_1A/1B turrets & stem),
+    #     and enemy shots so rare/RNG-gated poses (e.g. enemy_08 crouching/standing mace attacks,
+    #     enemy_0B walking/crouching/boomerang) are NEVER missing!
+    ENEMY_FRAMES = {
+        0x00: 5, 0x01: 5, 0x02: 6, 0x03: 3, 0x04: 9, 0x05: 10, 0x06: 5,
+        0x07: 6, 0x08: 9, 0x09: 5, 0x0B: 6, 0x0C: 6, 0x0D: 5, 0x0E: 5,
+        0x10: 8, 0x14: 5, 0x21: 5,
+    }
+    ENEMY_SHOTS = {
+        0x01: (0,), 0x02: (0,), 0x03: (8,), 0x04: (0x0B,), 0x05: (2,),
+        0x06: (1,), 0x07: (8,), 0x09: (1,), 0x0B: (7,), 0x0C: (0, 1),
+        0x0D: (1,), 0x0E: (1,), 0x0F: (0,), 0x10: (0,), 0x11: (3,),
+        0x18: (0,), 0x19: (5, 2), 0x1A: (6, 2), 0x1B: (6, 2), 0x1F: (2,),
+        0x20: (0, 2), 0x21: (1,), 0x23: (0, 8), 0x24: (4, 0x0A),
+        0x26: (2, 0x0A), 0x28: (0,), 0x29: (0,), 0x2B: (0,),
+    }
+    m.restore(blob)
+    b = 0x02D6
+    for ty in sorted(stage_types):
+        if ty >= 44: continue
+        drw = mmem.w(main_syms['enemy_draw_tab'] + 2 * ty)
+        if drw < 0x8000: continue
+        n_frames = ENEMY_FRAMES.get(ty)
+        if n_frames is not None:
+            for dir_b in (0x00, 0x10):
+                tc, tt, tw = set(), set(), set()
+                for fr in range(n_frames):
+                    for j in range(30): m.ram[b + j] = 0
+                    m.ram[b] = 0x80 | dir_b
+                    m.ram[b + 1] = ty
+                    m.ram[b + 6], m.ram[b + 7] = 0x01, 0x00
+                    m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+                    m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
+                    m.ram[b + 21] = fr
+                    if ty == 0x08 and fr in (6, 8):
+                        # Attach extended spiked mace + chain record at $05A5
+                        mc = 0x05A5
+                        for j in range(15): m.ram[mc + j] = 0
+                        m.ram[mc] = 0x80
+                        mx = 0x00C0 if dir_b == 0x00 else 0x0140
+                        m.ram[mc + 4], m.ram[mc + 5] = (mx >> 8) & 255, mx & 255
+                        m.ram[mc + 7], m.ram[mc + 8] = 0x00, 0x80
+                        m.ram[mc + 9], m.ram[mc + 10] = 0x00, 0x80
+                        m.ram[b + 26], m.ram[b + 27] = (mc >> 8) & 255, mc & 255
+                    if ty == 0x21 and fr == 1:
+                        # Sweep eye-blink phases (25,Y bits 5..3 -> codes $0389..$038D)
+                        for blink in range(0, 64, 8):
+                            m.ram[b + 25] = blink
+                            call_main_draw(m, drw, b)
+                            collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+                    else:
+                        call_main_draw(m, drw, b)
+                        collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+                for it in tc: counts[('c', it)] += 10
+                for it in tt: counts[('t', it)] += 10
+                for it in tw: counts[('w', it)] += 10
+                if ty in DIRECTIONAL_TYPES:
+                    dir_mirror_c |= {it for it in tc if it[0] >= 0xC0 and it[3] == 0}
+                    dir_mirror_t |= {it for it in tt if it[0] >= 0xC0 and it[3] == 0}
+                    dir_mirror_w |= {it for it in tw if it[0] >= 0xC0 and it[1] >= 0xC0 and it[4] == 0}
+                if dir_b == 0x10:
+                    nc, nt, nw = tc - cells, tt - tall_cells, tw - wide_cells
+                    enemy_dir10_c |= nc; enemy_dir10_t |= nt; enemy_dir10_w |= nw
+                cells |= tc; tall_cells |= tt; wide_cells |= tw
+        elif ty in (0x1A, 0x1B):
+            tc, tt, tw = set(), set(), set()
+            for orient in range(4):
+                for j in range(30): m.ram[b + j] = 0
+                m.ram[b] = 0x80
+                m.ram[b + 1] = ty
+                m.ram[b + 3], m.ram[b + 4] = 0x00, 0x40
+                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
+                if ty == 0x1B:
+                    m.ram[b + 13], m.ram[b + 14] = 0x00, 0x80  # extended stem ($0238)
+                m.ram[b + 27] = orient
+                call_main_draw(m, drw, b)
+                collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+            for it in tc: counts[('c', it)] += 10
+            cells |= tc; tall_cells |= tt; wide_cells |= tw
+
+    stage_shots = set()
+    for ty in stage_types:
+        stage_shots.update(ENEMY_SHOTS.get(ty, ()))
+    sb = 0x01AA
+    for st in sorted(stage_shots):
+        drw = mmem.w(main_syms['enemy_shot_draw_tab'] + 2 * st)
+        if drw < 0x8000: continue
+        tc, tt, tw = set(), set(), set()
+        b22_vals = (0, 1, 2, 3, 4, 0x80, 0x81, 0x82, 0x83, 0x84) if st == 0x06 else (0,)
+        for fl_s in ((0x80, 0xC0) if st == 0x0A else (0x80,)):
+            for dir_s in (0, 1):
+                for b22 in b22_vals:
+                    for phase in range(0, 32):
+                        for j in range(25): m.ram[sb + j] = 0
+                        m.ram[sb] = fl_s
+                        m.ram[sb + 1] = st
+                        m.ram[sb + 8], m.ram[sb + 9] = 0x00, 0x80
+                        m.ram[sb + 10], m.ram[sb + 11] = 0x00, 0x80
+                        m.ram[sb + 20] = phase
+                        m.ram[sb + 21] = dir_s
+                        m.ram[sb + 22] = b22
+                        call_main_draw(m, drw, sb)
+                        collect_sprbuf(m, tc, tt, tw, codes_by_col, counts)
+        for it in tc: counts[('c', it)] += 10
+        cells |= tc; tall_cells |= tt; wide_cells |= tw
 
     # 3. All 8 pickups (flags = 0x84, byte 2 = 1..8)
     for pk in range(1, 9):
@@ -444,17 +582,20 @@ def main():
     tall_cells = prune_flash_cols(tall_cells, 't')
     wide_cells = prune_flash_cols(wide_cells, 'w')
 
-    # 6. Convert each 16x16 cell, 16x32 tall pair, and 32x32 wide pair to trimmed Amiga bobs.
-    #    Check 1 MB Chip-only budget (stage.bank + front.bank + bobs.bank + ~46 KB any <= 330 KB);
-    #    only on the two giant Boss Rush stages (Stage 5 & Stage 8) alias fy=1 explosions and
-    #    giant-boss opposite-facing variants to their primary bob in spr.lut (0 missing sprites!).
+    # 6. Convert each 16x16 cell, 16x32 tall pair, and 32x32 wide pair to Amiga bobs.
+    #    Deduplicate horizontal mirrors via HFLIP_BIT (0x4000) in spr.lut, resolved at runtime
+    #    by scene.c's 20 KB Chip-RAM H-flip cache (bob_hflip_into in bobs.s). This cuts bobs.bank
+    #    nearly in half so Stages 1-7 need ZERO pixel merges and 100% exact sprites!
+    #    Check 1 MB Chip-only budget (stage.bank + front.bank + bobs.bank + 20KB flip cache + ~47KB any <= 321KB).
+    FLIP_CACHE_CHIP = 20 * 1024
+    HFLIP_BIT = 0x4000
     fixed_chip = 0
     for fn in ('stage.bank', 'front.bank'):
         fp = os.path.join(outdir, fn)
         if os.path.exists(fp): fixed_chip += os.path.getsize(fp)
-    BOB_BUDGET = max(120000, 321000 - fixed_chip - 47000)
+    BOB_BUDGET = max(120000, 321000 - fixed_chip - 47000 - FLIP_CACHE_CHIP)
 
-    def build_bobs(alias_fy1=False, alias_boss_dir10=False, alias_enemy_dir10=False, alias_enemy_cells=False, prune_dup_cols=False):
+    def build_bobs(alias_fy1=False, prune_dup_cols=False):
         bobs = []       # list of (piece_array)
         bob_index = {}  # (shape, bytes) -> bob_id
         by_code = {}    # code -> list of (col, fx, fy, tx, ty, bob_id)
@@ -469,48 +610,31 @@ def main():
             img = lut[t]
             if not img.any(): return None
             ys = np.nonzero(img.any(axis=1))[0]
-            xs = np.nonzero(img.any(axis=0))[0]
-            tx, ty = min(int(xs[0]), 15), int(ys[0])
-            piece = img[ty:int(ys[-1]) + 1, tx:int(xs[-1]) + 1]
-            padw = -piece.shape[1] % 16
-            if padw > 0:
-                piece = np.pad(piece, ((0, 0), (0, padw)))
+            ty = int(ys[0])
+            # Keep full tile width (16px or 32px, tx=0) so horizontal mirror is an exact bit-reverse
+            # of the 1- or 2-word rows at runtime with tx=0!
+            piece = img[ty:int(ys[-1]) + 1, :]
+            assert piece.shape[1] in (16, 32)
             k = (piece.shape, piece.tobytes())
-            if k not in bob_index:
-                bob_index[k] = len(bobs)
-                bobs.append(piece.copy())
-            return (tx, ty, bob_index[k])
+            if k in bob_index:
+                return (0, ty, bob_index[k])
+            km = (piece.shape, piece[:, ::-1].tobytes())
+            if km in bob_index:
+                return (0, ty, bob_index[km] | HFLIP_BIT)
+            bob_index[k] = len(bobs)
+            bobs.append(piece.copy())
+            return (0, ty, bob_index[k])
 
-        c_alias_set = (boss_dir10_c if alias_boss_dir10 else set()) | (enemy_dir10_c if alias_enemy_dir10 else set())
-        t_alias_set = (boss_dir10_t if alias_boss_dir10 else set()) | (enemy_dir10_t if alias_enemy_dir10 else set())
-        w_alias_set = (boss_dir10_w if alias_boss_dir10 else set()) | (enemy_dir10_w if alias_enemy_dir10 else set())
-        if alias_enemy_dir10:
-            # Also allow aliasing LARGE (32x32 wide / 16x32 tall, never 16x16 wall guns!) enemy fx=1 sprites
-            # if still over 1 MB Chip budget (never touches player 0x00..0xFF, weapons, wall guns, or armor/hurt 0x4B0..0x59F)
-            def is_large_enemy(cd):
-                return (0x120 <= cd < 0x4B0) or (cd >= 0x5A0)
-            t_alias_set |= {it for it in tall_cells if it[2] == 1 and is_large_enemy(it[0])}
-            w_alias_set |= {it for it in wide_cells if it[3] == 1 and is_large_enemy(it[0])}
-        if alias_enemy_cells:
-            # Last resort for Stage 5/8 2-drive floppy 1 MB Chip budget: also alias 16x16 enemy fx=1
-            # (never touches player 0x00..0xFF, weapons, wall guns 0x238..0x23F, or armor/hurt 0x4B0..0x59F)
-            c_alias_set |= {it for it in cells if it[2] == 1 and ((0x120 <= it[0] < 0x238) or (0x240 <= it[0] < 0x4B0) or it[0] >= 0x5A0)}
-            # Also allow aliasing secondary enemy wide/tall colour variants (same code, same fx, fy=0)
-            t_alias_set |= {it for it in tall_cells if it[2] == 1 and (0x100 <= it[0] < 0x4B0 or it[0] >= 0x5A0)}
-            w_alias_set |= {it for it in wide_cells if it[3] == 1 and (0x100 <= it[0] < 0x4B0 or it[0] >= 0x5A0)}
-
+        # NEVER alias fx=1 -> fx=0 on directional enemies OR bosses: horizontal mirrors are
+        # deduplicated losslessly via HFLIP_BIT (0x4000) and flipped bit-exact at runtime!
         c_res = {}
-        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, -counts.get(('c', it), 0), it)):
+        for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it[2], -counts.get(('c', it), 0), it)):
             if prune_dup_cols and (cd, fx, fy) in c_res:
                 tx, ty, bid = c_res[(cd, fx, fy)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
             if alias_fy1 and fy == 1 and cd != 0x3F and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
-                by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
-                continue
-            if (cd, col, fx, fy) in c_alias_set and (cd, 1 - fx, fy) in c_res:
-                tx, ty, bid = c_res[(cd, 1 - fx, fy)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
             res = add_bob_img(m.sprites[cd], col, fx, fy)
@@ -520,13 +644,9 @@ def main():
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         t_res = {}
-        for cd, col, fx, fy in sorted(tall_cells, key=lambda it: (it[3], it in t_alias_set, it)):
+        for cd, col, fx, fy in sorted(tall_cells, key=lambda it: (it[3], it[2], it)):
             if alias_fy1 and fy == 1 and (cd, fx, 0) in t_res:
                 tx, ty, bid = t_res[(cd, fx, 0)]
-                by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
-                continue
-            if (cd, col, fx, fy) in t_alias_set and (cd, 1 - fx, fy) in t_res:
-                tx, ty, bid = t_res[(cd, 1 - fx, fy)]
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
             t32 = np.vstack([m.sprites[cd], m.sprites[(cd + 1) % 2048]])
@@ -537,7 +657,7 @@ def main():
                 by_tall.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
 
         w_res = {}
-        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it in w_alias_set, -counts.get(('w', it), 0), it)):
+        for c0, c1, col, fx, fy in sorted(wide_cells, key=lambda it: (it[4], it[3], -counts.get(('w', it), 0), it)):
             if prune_dup_cols and (c0, c1, fx, fy) in w_res:
                 tx, ty, bid = w_res[(c0, c1, fx, fy)]
                 by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
@@ -546,12 +666,6 @@ def main():
                 tx, ty, bid = w_res[(c0, c1, fx, 0)]
                 by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
                 continue
-            if (c0, c1, col, fx, fy) in w_alias_set:
-                twin = w_res.get((c1, c0, 1 - fx, fy)) or w_res.get((c0, c1, 1 - fx, fy))
-                if twin is not None:
-                    tx, ty, bid = twin
-                    by_wide.setdefault(c0, []).append((c1, col, fx, fy, tx, ty, bid))
-                    continue
             r32 = np.vstack([m.sprites[c0], m.sprites[(c0 + 1) % 2048]])
             l32 = np.vstack([m.sprites[c1], m.sprites[(c1 + 1) % 2048]])
             if fx:
@@ -568,80 +682,143 @@ def main():
         bank_sz = sum((b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2 for b in bobs)
         return bobs, by_code, by_tall, by_wide, bank_sz
 
-    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False, False, False, False)
+    bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(False, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False, False, False, False)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, False)
     if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, False, False, True)
-    if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True, False, True)
-    if bank_sz > BOB_BUDGET:
-        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True, True, True, True)
+        bobs, by_code, by_tall, by_wide, bank_sz = build_bobs(True, True)
 
-    # Final surgical fallback (Stage 5 & Stage 8 on 2-drive 1 MB Chip-only floppy):
-    # If still slightly over BOB_BUDGET, merge the most visually similar same-width enemy/boss
-    # bobs (never touching player < 0x100, weapons, wall guns 0x238..0x23F, or armor 0x4B0..0x59F)
-    # until bank_sz <= BOB_BUDGET. Guarantees 0 missing sprites and minimal visual impact.
+    # Surgical budget fallback (only needed on Stage 8 Boss Rush if slightly over BOB_BUDGET):
+    # Merge the most visually similar SAME-KIND enemy/boss animation frames on full untrimmed canvases
+    # (preserving HFLIP_BIT cleanly and never touching player, weapons, grenades, enemy shots,
+    # explosions, pickups, turrets, mace/chain, or armor!).
+    merged_n = 0
+    merged_cross = 0
+    max_diff_pct = 0.0
     if bank_sz > BOB_BUDGET:
         protected = set()
+        bob_kind = {}
+        bob_code = {}
+        bob_col = {}
+        bob_txty = {}
+        def is_protected_code(cd):
+            return (cd < 0x40 or (0x5E <= cd <= 0x63) or (0x82 <= cd <= 0xC7) or
+                    (0x100 <= cd <= 0x143) or (0x1B0 <= cd < 0x1C0) or
+                    (0x230 <= cd <= 0x26F) or (0x326 <= cd <= 0x327) or
+                    (0x34A <= cd <= 0x359) or (0x38E <= cd <= 0x39A) or
+                    (0x4B0 <= cd < 0x5A0))
         for cd, lst in by_code.items():
-            if cd < 0x100 or (0x238 <= cd <= 0x23F) or (0x4B0 <= cd < 0x5A0):
-                for *_, bid in lst: protected.add(bid)
+            for col, fx, fy, tx, ty, bid in lst:
+                raw = bid & 0x3FFF
+                bob_kind[raw] = bob_kind.get(raw, 0) | 1
+                bob_code.setdefault(raw, cd)
+                bob_col.setdefault(raw, col)
+                bob_txty.setdefault(raw, (tx, ty))
+                if is_protected_code(cd):
+                    protected.add(raw)
         for cd, lst in by_tall.items():
-            if cd < 0x100 or (0x4B0 <= cd < 0x5A0):
-                for *_, bid in lst: protected.add(bid)
+            for col, fx, fy, tx, ty, bid in lst:
+                raw = bid & 0x3FFF
+                bob_kind[raw] = bob_kind.get(raw, 0) | 2
+                bob_code.setdefault(raw, cd)
+                bob_col.setdefault(raw, col)
+                bob_txty.setdefault(raw, (tx, ty))
+                if is_protected_code(cd):
+                    protected.add(raw)
         for c0, lst in by_wide.items():
-            if c0 < 0x100 or (0x4B0 <= c0 < 0x5A0):
-                for *_, bid in lst: protected.add(bid)
+            for c1, col, fx, fy, tx, ty, bid in lst:
+                raw = bid & 0x3FFF
+                bob_kind[raw] = bob_kind.get(raw, 0) | 4
+                bob_code.setdefault(raw, c0)
+                bob_col.setdefault(raw, col)
+                bob_txty.setdefault(raw, (tx, ty))
+                if is_protected_code(c0) or is_protected_code(c1):
+                    protected.add(raw)
 
         def bob_bytes(b):
             return (b.shape[1] // 16) * 2 * BPP * b.shape[0] * 2
 
-        # Group mergeable enemy bobs by width (16px vs 32px) and pick closest-pixel pairs
+        full_canvas = {}
+        for bid in range(len(bobs)):
+            if bid in protected:
+                continue
+            kd = bob_kind.get(bid, 0)
+            if kd not in (1, 2, 4):
+                protected.add(bid)
+                continue
+            ch, cw = (16, 16) if kd == 1 else ((32, 16) if kd == 2 else (32, 32))
+            tx, ty = bob_txty.get(bid, (0, 0))
+            b = bobs[bid]
+            cv = np.zeros((ch, cw), np.uint8)
+            bh = min(b.shape[0], ch - ty)
+            bw = min(b.shape[1], cw - tx)
+            if bh > 0 and bw > 0:
+                cv[ty:ty + bh, tx:tx + bw] = b[:bh, :bw]
+            full_canvas[bid] = cv
+
+        def canvas_diff_ratio(a, b):
+            ca, cb = full_canvas[a], full_canvas[b]
+            union = int(np.count_nonzero((ca != 0) | (cb != 0)))
+            if union == 0:
+                return 0.0
+            return int(np.count_nonzero(ca != cb)) / float(union)
+
         remap = {i: i for i in range(len(bobs))}
         alive = [i for i in range(len(bobs)) if i not in protected]
-        # Prefer merging 32px wide bobs first (~1.2 KB saved per merge -> ~10 merges suffices!)
         pairs = []
         for idx_i, a in enumerate(alive):
-            ba = bobs[a]
-            ha, wa = ba.shape
+            kda = bob_kind.get(a, 0)
+            cda, cola = bob_code.get(a, -999), bob_col.get(a, -1)
             for b in alive[idx_i + 1:]:
-                bb = bobs[b]
-                hb, wb = bb.shape
-                if wa != wb or abs(ha - hb) > 4:
+                if bob_kind.get(b, 0) != kda:
                     continue
-                mh = min(ha, hb)
-                diff = int(np.count_nonzero(ba[:mh] != bb[:mh])) + abs(ha - hb) * wa
-                pairs.append((diff, -bob_bytes(bb), a, b))
+                ratio = canvas_diff_ratio(a, b)
+                same_fam = (bob_col.get(b, -2) == cola) and (abs(bob_code.get(b, -999) - cda) <= 0x38)
+                score = ratio * (1.35 if kda == 1 else 1.0)
+                pairs.append((0 if same_fam else 1, round(score, 3), -bob_bytes(bobs[b]), a, b, ratio, same_fam))
         pairs.sort()
         removed = set()
-        for diff, _, a, b in pairs:
+        for max_drift in (0.08, 1.0):
             if bank_sz <= BOB_BUDGET:
                 break
-            while remap[a] != a: a = remap[a]
-            while remap[b] != b: b = remap[b]
-            if a == b or a in removed or b in removed:
-                continue
-            # Keep the taller bob as survivor so nothing clips, drop the other
-            keep, drop = (a, b) if bobs[a].shape[0] >= bobs[b].shape[0] else (b, a)
-            remap[drop] = keep
-            removed.add(drop)
-            bank_sz -= bob_bytes(bobs[drop])
+            for _, _, _, a, b, orig_ratio, same_fam in pairs:
+                if bank_sz <= BOB_BUDGET:
+                    break
+                while remap[a] != a: a = remap[a]
+                while remap[b] != b: b = remap[b]
+                if a == b or a in removed or b in removed:
+                    continue
+                cur_ratio = canvas_diff_ratio(a, b)
+                if cur_ratio > orig_ratio + max_drift:
+                    continue
+                keep, drop = (a, b) if bob_bytes(bobs[a]) >= bob_bytes(bobs[b]) else (b, a)
+                remap[drop] = keep
+                removed.add(drop)
+                bank_sz -= bob_bytes(bobs[drop])
+                merged_n += 1
+                if not same_fam:
+                    merged_cross += 1
+                if cur_ratio * 100.0 > max_diff_pct:
+                    max_diff_pct = cur_ratio * 100.0
 
         if removed:
-            # Compact bob list and rewrite IDs in by_code / by_tall / by_wide
             new_bobs = []
             old_to_new = {}
             for i in range(len(bobs)):
                 if i not in removed:
                     old_to_new[i] = len(new_bobs)
                     new_bobs.append(bobs[i])
-            def resolve(bid):
-                while remap[bid] != bid: bid = remap[bid]
-                return old_to_new[bid]
-            by_code = {k: [(col, fx, fy, tx, ty, resolve(bid)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_code.items()}
-            by_tall = {k: [(col, fx, fy, tx, ty, resolve(bid)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_tall.items()}
-            by_wide = {k: [(c1, col, fx, fy, tx, ty, resolve(bid)) for c1, col, fx, fy, tx, ty, bid in lst] for k, lst in by_wide.items()}
+            def resolve(bid, tx, ty):
+                hfl = bid & HFLIP_BIT
+                orig = bid & 0x3FFF
+                cur = orig
+                while remap[cur] != cur: cur = remap[cur]
+                if cur != orig and cur in bob_txty:
+                    tx, ty = bob_txty[cur]
+                return tx, ty, old_to_new[cur] | hfl
+            by_code = {k: [(col, fx, fy, *resolve(bid, tx, ty)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_code.items()}
+            by_tall = {k: [(col, fx, fy, *resolve(bid, tx, ty)) for col, fx, fy, tx, ty, bid in lst] for k, lst in by_tall.items()}
+            by_wide = {k: [(c1, col, fx, fy, *resolve(bid, tx, ty)) for c1, col, fx, fy, tx, ty, bid in lst] for k, lst in by_wide.items()}
             bobs = new_bobs
 
     # Encode bobs.bank and bobs.tab (supports both ww=1 and ww=2!)
@@ -725,7 +902,8 @@ def main():
                    bank_bytes=len(bank), lut_bytes=len(lut_bin), bpp=BPP),
               open(os.path.join(outdir, 'spr.json'), 'w'))
     print(f'stage {stage+1} live sprites ({BPP}bpp): {len(by_code)} 16x16 + {len(by_tall)} 16x32 + {len(by_wide)} 32x32 codes, '
-          f'{n_ents}+{n_wents} variants, {len(bobs)} unique bobs, bobs.bank={len(bank)}B ({len(bank)//1024}KB chip), spr.lut={len(lut_bin)}B')
+          f'{n_ents}+{n_wents} variants, {len(bobs)} unique bobs, bobs.bank={len(bank)}B/{BOB_BUDGET}B '
+          f'({len(bank)//1024}KB chip, merged={merged_n}, cross={merged_cross}, maxdiff={max_diff_pct:.1f}%), spr.lut={len(lut_bin)}B')
 
 if __name__ == '__main__':
     main()

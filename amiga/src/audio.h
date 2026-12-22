@@ -1,4 +1,5 @@
-/* 4-channel Amiga Paula SFX + roms/ed12 BGM engine driven by Oscar's $3D80 SOUND_LATCH. */
+/* 4-channel Amiga Paula SFX + roms/ed12 BGM engine driven by Oscar's $3D80 SOUND_LATCH
+ * and ticked from a dedicated 50 Hz Level-3 VERTB interrupt (jitter-free tempo). */
 #ifndef AUDIO_H
 #define AUDIO_H
 
@@ -9,7 +10,14 @@
  *  (section sfx,data_c: silence, BGM wavetables, and YM2203-rendered arcade PCM). */
 bool audio_init(void);
 
-/** Silences all 4 Paula channels. */
+/** Installs the lightweight 50 Hz Level-3 VERTB interrupt handler (disabling OS interrupts).
+ *  Safe to call repeatedly; pair with audio_vbl_remove() before disk I/O or exit. */
+void audio_vbl_install(void);
+
+/** Removes the Level-3 VERTB handler and restores Kickstart OS interrupts. */
+void audio_vbl_remove(void);
+
+/** Silences all 4 Paula channels and removes VBL handler if installed. */
 void audio_cleanup(void);
 
 /** Immediately silences all 4 Paula channels and stops active BGM (call before disk I/O or exit). */
@@ -24,11 +32,13 @@ bool audio_toggle_mute(void);
 /** Triggers an Oscar $3D80 sound command (0x01-0x03 control, 0x04-0x28 SFX, 0x29-0x32 BGM). */
 void audio_play(uint8_t sound_id);
 
-/** Drains all queued sound IDs from transcoded 6809 writes to $3D80 and advances
- *  3-voice BGM sequencer + SFX channel handoff (call once per 25 fps picture). */
-void audio_update(void);
+/** 50 Hz VBlank tick called from the Level-3 VERTB ISR (game_rt.s). */
+void audio_update_vbl(void);
 
 /** Total SFX/BGM triggers played (for diagnostics/bench). */
 extern uint32_t audio_triggers;
+
+/** Monotonic 50 Hz VBlank counter incremented by the Level-3 VERTB ISR. */
+extern volatile uint32_t audio_vbl_count;
 
 #endif

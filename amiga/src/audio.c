@@ -12,21 +12,66 @@
  */
 #include "audio.h"
 
+#include <clib/exec_protos.h>
+#include <exec/execbase.h>
 #include <exec/types.h>
 #include <hardware/custom.h>
 #include <hardware/dmabits.h>
+#include <hardware/intbits.h>
 
 #include "bgm_data.h"
 #include "common.h"
 #include "sfx_data.h"
 
 extern struct Custom custom;
+extern struct ExecBase *SysBase;
+
+extern void audio_vbl_isr(void);
+extern uint32_t audio_get_vbr(void);
 
 extern volatile uint8_t oscar_snd_q[16];
 extern volatile uint8_t oscar_snd_wr;
 static uint8_t snd_rd;
 
 uint32_t audio_triggers;
+
+static uint8_t vbl_installed;
+static uint16_t saved_intena;
+static uint32_t saved_lvl3;
+static volatile uint32_t *lvl3_vec;
+
+static inline void audio_lock(void) {
+  if (vbl_installed) custom.intena = INTF_VERTB;
+}
+
+static inline void audio_unlock(void) {
+  if (vbl_installed) custom.intena = INTF_SETCLR | INTF_VERTB;
+}
+
+void audio_vbl_install(void) {
+  if (vbl_installed) return;
+  uint32_t vbr = 0;
+  if (SysBase && (SysBase->AttnFlags & AFF_68010)) {
+    vbr = Supervisor((void *)audio_get_vbr);
+  }
+  lvl3_vec = (volatile uint32_t *)(vbr + 0x6CUL);
+  saved_intena = custom.intenar;
+  custom.intena = 0x7FFF;
+  saved_lvl3 = *lvl3_vec;
+  *lvl3_vec = (uint32_t)audio_vbl_isr;
+  custom.intreq = 0x7FFF;
+  vbl_installed = 1;
+  custom.intena = INTF_SETCLR | INTF_INTEN | INTF_VERTB;
+}
+
+void audio_vbl_remove(void) {
+  if (!vbl_installed) return;
+  custom.intena = 0x7FFF;
+  *lvl3_vec = saved_lvl3;
+  custom.intreq = 0x7FFF;
+  vbl_installed = 0;
+  custom.intena = (uint16_t)(INTF_SETCLR | INTF_INTEN | (saved_intena & 0x3FFF));
+}
 
 static uint8_t ch_ticks[4];
 static uint8_t ch_prio[4];
@@ -58,6 +103,7 @@ struct BgmVoice {
   uint8_t stage;
   uint8_t done;
   uint8_t dirty;
+  uint8_t atk_ticks;
 };
 
 static int8_t bgm_cur = -1;
@@ -74,6 +120,7 @@ static void bgm_silence_hw(void) {
     if (ch_ticks[v] == 0) {
       custom.dmacon = (uint16_t)(1U << v);
       custom.aud[v].ac_vol = 0;
+      bgm_dma_off_mask |= (uint8_t)(1U << v);
     }
   }
 }
@@ -112,6 +159,7 @@ static void bgm_start_cmd(uint8_t cmd) {
     bgm_v[v].stage = 0;
     bgm_v[v].done = 0;
     bgm_v[v].dirty = 1;
+    bgm_v[v].atk_ticks = bgm_patches[0].atk_pics;
   }
   audio_triggers++;
 }
@@ -121,7 +169,6 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
   if (bv->done) return;
 
   bv->rem = (int16_t)(bv->rem - subticks);
-  if (bv->age < 255) bv->age++;
 
   uint8_t guard = 0;
   while (bv->rem <= 0 && guard < 16) {
@@ -142,7 +189,10 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
     }
     if (op == 0xFB) {
       uint8_t pid = bgm_blob[bv->base + bv->pos++];
-      if (pid < BGM_PATCH_COUNT) bv->patch = pid;
+      if (pid < BGM_PATCH_COUNT) {
+        bv->patch = pid;
+        bv->atk_ticks = bgm_patches[pid].atk_pics;
+      }
       continue;
     }
     if (op == 0xFC) {
@@ -191,11 +241,27 @@ static void bgm_apply_hw(void) {
   for (uint8_t v = 0; v < 3; v++) {
     if (ch_ticks[v] > 0) continue;
     struct BgmVoice *bv = &bgm_v[v];
-    if (bv->note == 0 || bv->note >= 96) {
-      if (bv->dirty) {
-        custom.aud[v].ac_vol = 0;
-        bv->dirty = 0;
+    if (!bv->dirty) {
+      /* Fast path: steady note — only act on the exact tick it crosses Attack -> Sustain! */
+      if (bv->stage != 0 || bv->note == 0 || bv->note >= 96 || bv->age < bv->atk_ticks) continue;
+      const struct BgmPatch *bp = &bgm_patches[bv->patch];
+      if (bp->sus_ofs != bp->atk_ofs) {
+        custom.aud[v].ac_ptr = (UWORD *)(bgm_wave_data + bp->sus_ofs);
+        custom.aud[v].ac_len = (UWORD)bp->len_words;
       }
+      uint8_t vol = (uint8_t)(((uint16_t)bgm_vol_lo[v] * bp->sus_vol) >> 6);
+      if (vol > 40) vol = 40;
+      custom.aud[v].ac_vol = (UWORD)vol;
+      bv->stage = 1;
+      continue;
+    }
+    if (bv->note == 0 || bv->note >= 96) {
+      custom.aud[v].ac_vol = 0;
+      if (bv->done) {
+        custom.dmacon = (uint16_t)(1U << v);
+        bgm_dma_off_mask |= (uint8_t)(1U << v);
+      }
+      bv->dirty = 0;
       continue;
     }
     const struct BgmPatch *bp = &bgm_patches[bv->patch];
@@ -204,29 +270,17 @@ static void bgm_apply_hw(void) {
                       ? bgm_vol_hi[v]
                       : (uint8_t)(((uint16_t)bgm_vol_lo[v] * bp->sus_vol) >> 6);
     if (vol > 40) vol = 40;
-    if (bv->dirty) {
-      uint16_t per = bgm_per16[bv->note];
-      if (bp->per_shift) per >>= 1;
-      if (per < 124) per = 124;
-      uint16_t wofs = (want_stage == 0) ? bp->atk_ofs : bp->sus_ofs;
-      custom.aud[v].ac_ptr = (UWORD *)(bgm_wave_data + wofs);
-      custom.aud[v].ac_len = (UWORD)bp->len_words;
-      custom.aud[v].ac_per = (UWORD)per;
-      custom.aud[v].ac_vol = (UWORD)vol;
-      custom.dmacon = (UWORD)(DMAF_SETCLR | (1U << v));
-      bv->stage = want_stage;
-      bv->dirty = 0;
-    } else {
-      if (want_stage != bv->stage) {
-        if (bp->sus_ofs != bp->atk_ofs) {
-          /* Seamless double-buffered Paula morph at end of current Attack cycle */
-          custom.aud[v].ac_ptr = (UWORD *)(bgm_wave_data + bp->sus_ofs);
-          custom.aud[v].ac_len = (UWORD)bp->len_words;
-        }
-        bv->stage = want_stage;
-      }
-      custom.aud[v].ac_vol = (UWORD)vol;
-    }
+    uint16_t per = bgm_per16[bv->note];
+    if (bp->per_shift) per >>= 1;
+    if (per < 124) per = 124;
+    uint16_t wofs = (want_stage == 0) ? bp->atk_ofs : bp->sus_ofs;
+    custom.aud[v].ac_ptr = (UWORD *)(bgm_wave_data + wofs);
+    custom.aud[v].ac_len = (UWORD)bp->len_words;
+    custom.aud[v].ac_per = (UWORD)per;
+    custom.aud[v].ac_vol = (UWORD)vol;
+    custom.dmacon = (UWORD)(DMAF_SETCLR | (1U << v));
+    bv->stage = want_stage;
+    bv->dirty = 0;
   }
 }
 
@@ -248,6 +302,7 @@ bool audio_init(void) {
 }
 
 void audio_stop(void) {
+  audio_lock();
   custom.dmacon = DMAF_AUD0 | DMAF_AUD1 | DMAF_AUD2 | DMAF_AUD3;
   for (uint8_t c = 0; c < 4; c++) {
     custom.aud[c].ac_vol = 0;
@@ -255,10 +310,14 @@ void audio_stop(void) {
     ch_prio[c] = 0;
     ch_arm_silence[c] = 0;
   }
+  bgm_dma_off_mask = 0x07;
+  snd_rd = oscar_snd_wr;
   bgm_stop();
+  audio_unlock();
 }
 
 void audio_pause(bool paused) {
+  audio_lock();
   audio_paused = paused ? 1 : 0;
   if (audio_paused) {
     custom.dmacon = DMAF_AUD0 | DMAF_AUD1 | DMAF_AUD2 | DMAF_AUD3;
@@ -273,13 +332,16 @@ void audio_pause(bool paused) {
     for (uint8_t v = 0; v < 3; v++) bgm_v[v].dirty = 1;
     bgm_apply_hw();
   }
+  audio_unlock();
 }
 
 void audio_cleanup(void) {
   audio_stop();
+  audio_vbl_remove();
 }
 
 bool audio_toggle_mute(void) {
+  audio_lock();
   audio_muted ^= 1;
   if (audio_muted) {
     custom.dmacon = DMAF_AUD0 | DMAF_AUD1 | DMAF_AUD2 | DMAF_AUD3;
@@ -294,7 +356,9 @@ bool audio_toggle_mute(void) {
     for (uint8_t v = 0; v < 3; v++) bgm_v[v].dirty = 1;
     bgm_apply_hw();
   }
-  return audio_muted != 0;
+  bool m = audio_muted != 0;
+  audio_unlock();
+  return m;
 }
 
 static void start_sfx(const struct SfxEntry *sc) {
@@ -347,16 +411,24 @@ static void start_sfx(const struct SfxEntry *sc) {
   custom.aud[best].ac_vol = (UWORD)sc->vol;
   custom.dmacon = (UWORD)(DMAF_SETCLR | bit);
 
-  ch_ticks[best] = sc->dur_pics;
+  ch_ticks[best] = (uint8_t)(sc->dur_pics << 1);
   ch_prio[best] = prio;
   ch_arm_silence[best] = 1;
   audio_triggers++;
 }
 
-void audio_play(uint8_t id) {
+static void audio_play_locked(uint8_t id) {
   if (id == 0) return;
   if (id == 0x01) {
-    audio_stop();
+    custom.dmacon = DMAF_AUD0 | DMAF_AUD1 | DMAF_AUD2 | DMAF_AUD3;
+    for (uint8_t c = 0; c < 4; c++) {
+      custom.aud[c].ac_vol = 0;
+      ch_ticks[c] = 0;
+      ch_prio[c] = 0;
+      ch_arm_silence[c] = 0;
+    }
+    bgm_dma_off_mask = 0x07;
+    bgm_stop();
     return;
   }
   if (id == 0x02) {
@@ -388,7 +460,13 @@ void audio_play(uint8_t id) {
   }
 }
 
-void audio_update(void) {
+void audio_play(uint8_t id) {
+  audio_lock();
+  audio_play_locked(id);
+  audio_unlock();
+}
+
+void audio_update_vbl(void) {
   for (uint8_t c = 0; c < 4; c++) {
     if (ch_arm_silence[c]) {
       custom.aud[c].ac_ptr = (UWORD *)(sfx_chip_data + SFX_SILENCE_OFS);
@@ -413,16 +491,21 @@ void audio_update(void) {
   while (snd_rd != wr) {
     uint8_t id = oscar_snd_q[snd_rd];
     snd_rd = (uint8_t)((snd_rd + 1) & 15);
-    audio_play(id);
+    audio_play_locked(id);
   }
 
   if (bgm_cur >= 0 && !audio_paused) {
+    for (uint8_t v = 0; v < 3; v++) {
+      if (!bgm_v[v].done && bgm_v[v].age < 255) bgm_v[v].age++;
+    }
     bgm_acc = (uint16_t)(bgm_acc + bgm_songs[bgm_cur].step_q8);
     uint8_t sub = (uint8_t)(bgm_acc >> 8);
     bgm_acc &= 0xFF;
     if (sub > 0) {
       for (uint8_t v = 0; v < 3; v++) bgm_voice_advance(v, sub);
-      if (bgm_v[0].done && bgm_v[1].done && bgm_v[2].done) bgm_cur = -1;
+      if (bgm_v[0].done && bgm_v[1].done && bgm_v[2].done) {
+        bgm_stop();
+      }
     }
     bgm_apply_hw();
   }

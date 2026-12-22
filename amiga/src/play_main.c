@@ -144,7 +144,6 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
   while (allow_skip && f < 10 && !want_quit && (*ciaa_pra & 0x40)) {
     wait_line(SYNC_LINE);
     wait_line(SYNC_LINE + 1);
-    audio_update();
     if (!any_start_pressed()) break;
     f++;
   }
@@ -155,7 +154,6 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
     }
     wait_line(SYNC_LINE);
     wait_line(SYNC_LINE + 1);
-    audio_update();
     if (want_mute) {
       want_mute = 0;
       audio_toggle_mute();
@@ -390,7 +388,7 @@ int main(void) {
 
 #if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE)
   /* Show full-screen Title Screen before loading Stage 1 */
-  custom.intena = INTF_INTEN;
+  audio_vbl_install();
 #if !defined(NOHUD)
   hud_clear();
   for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
@@ -415,7 +413,6 @@ int main(void) {
   if (want_quit || !(*ciaa_pra & 0x40)) {
     audio_cleanup();
     custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
-    custom.intena = INTF_SETCLR | INTF_INTEN;
     custom.dmacon = DMAF_SETCLR | old_dma;
     WaitBlit();
     DisownBlitter();
@@ -437,7 +434,6 @@ int main(void) {
   if (!ok) {
     audio_cleanup();
     custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
-    custom.intena = INTF_SETCLR | INTF_INTEN;
     custom.dmacon = DMAF_SETCLR | old_dma;
     WaitBlit();
     DisownBlitter();
@@ -582,7 +578,7 @@ int main(void) {
     uint32_t td0 = clock_tick();
 #if !defined(NOHUD)
     hud_sync_ram(oscar_ram);
-    hud_draw();
+    hud_draw_limit(12);
 #endif
     uint32_t td1 = clock_tick();
     cam_x = (int16_t)oscar_scroll_x;
@@ -594,9 +590,6 @@ int main(void) {
     scene_end();
     blit_wait();
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
-
-    /* Update Paula SFX in the slack before SYNC_LINE (never steals lines after flip!) */
-    audio_update();
 
     /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames */
     uint32_t now;
@@ -662,9 +655,8 @@ int main(void) {
 #endif
   }
 
-  audio_stop();
+  audio_cleanup();
   custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
-  custom.intena = INTF_SETCLR | INTF_INTEN;
   custom.dmacon = DMAF_SETCLR | old_dma;
   WaitBlit();
   DisownBlitter();

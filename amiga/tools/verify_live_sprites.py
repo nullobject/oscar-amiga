@@ -22,7 +22,7 @@ from build_stage_sprites import call_main_draw
 ENEMY_FRAMES = {
     0x00: 5, 0x01: 5, 0x02: 6, 0x03: 3, 0x04: 9, 0x05: 10, 0x06: 5,
     0x07: 6, 0x08: 9, 0x09: 5, 0x0B: 6, 0x0C: 6, 0x0D: 5, 0x0E: 5,
-    0x10: 8, 0x14: 5, 0x21: 5,
+    0x10: 8, 0x14: 5, 0x21: 5, 0x25: 17,
 }
 ENEMY_SHOTS = {
     0x01: (0,), 0x02: (0,), 0x03: (8,), 0x04: (0x0B,), 0x05: (2,),
@@ -33,7 +33,7 @@ ENEMY_SHOTS = {
     0x26: (2, 0x0A), 0x28: (0,), 0x29: (0,), 0x2B: (0,),
 }
 BOSS_TYPES = {0: {0x20}, 1: {0x21}, 2: {0x24}, 3: {0x23}, 4: {0x21}, 5: {0x0E}, 6: {0x25}, 7: {0x0F}}
-SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}}
+SUB_SPAWNS = {0x0F: {0x13}, 0x15: {0x14}, 0x17: {0x10}, 0x21: {0x0A}, 0x25: {0x29}}
 HFLIP_BIT = 0x4000
 
 
@@ -182,8 +182,13 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                         if best is not None:
                             k, txty, bid = best
                             tx = txty >> 4; ty = (txty & 15) + (16 if k & 0x40 else 0)
-                            xl = x0 - 16 if dx_raw == 16 else x0
-                            blit(bid, xl + tx, y0 - 16 + ty)
+                            # Mirror sprites_asm.s: decode x_left from right half's d2 so x_left in -31..-16 doesn't wrap!
+                            d2r = d2 if dx_raw == 16 else d2b
+                            xr = d2r & 0x1FF
+                            if xr >= 256: xr -= 512
+                            xl = (240 - xr) - 16
+                            if -32 < xl < 256:
+                                blit(bid, xl + tx, y0 - 16 + ty)
                             offs += 8; continue
             for xi in range(w):
                 if offs < 0x400:
@@ -296,6 +301,32 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                 lbl = f'turret_{ty:02X} orient={orient}'
                 if miss: failures.append(f'{lbl}: missing {miss}')
                 if pct > 0.0: failures.append(f'{lbl}: pixel diff {pct:.1f}%')
+        elif ty == 0x29:
+            for phase in range(8):
+                for j in range(30): m.ram[b + j] = 0
+                m.ram[b] = 0x80; m.ram[b + 1] = ty
+                m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+                m.ram[b + 11], m.ram[b + 12] = 0x00, 0x80
+                m.ram[b + 25] = phase * 2
+                call_main_draw(m, drw, b)
+                miss, pct = render_both()
+                checked += 1
+                lbl = f'enemy_29 ph={phase}'
+                if miss: failures.append(f'{lbl}: missing {miss}')
+                if pct > 0.0 and stage < 7: failures.append(f'{lbl}: pixel diff {pct:.1f}%')
+        if ty == 0x25:
+            # Regression check: LHS 9-bit xraw wrap (11,Y = $00FD -> left col xraw=$105 wraps, mid col xraw=$0F5 visible!)
+            for j in range(30): m.ram[b + j] = 0
+            m.ram[b] = 0x80; m.ram[b + 1] = 0x25
+            m.ram[b + 9], m.ram[b + 10] = 0x00, 0x80
+            m.ram[b + 11], m.ram[b + 12] = 0x00, 0xFD
+            m.ram[b + 21] = 1
+            call_main_draw(m, drw, b)
+            miss, pct = render_both()
+            checked += 1
+            if miss: failures.append(f'enemy_25 LHS wrap: missing {miss}')
+            limit = 0.0 if stage < 7 else 25.0
+            if pct > limit: failures.append(f'enemy_25 LHS wrap: pixel diff {pct:.1f}% > {limit:.1f}%')
 
     # Check all enemy shots
     stage_shots = set()

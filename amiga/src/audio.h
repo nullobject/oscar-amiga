@@ -5,11 +5,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** Allocates ~6.8 KB of Chip RAM and synthesizes BGM wavetables + arcade YM2203 SFX PCM.
- *  Returns false if Chip RAM is unavailable (game continues silently). */
+/** Initializes Paula audio state for the linked zero-copy Chip RAM SFX hunk
+ *  (section sfx,data_c: silence, BGM wavetables, and YM2203-rendered arcade PCM). */
 bool audio_init(void);
 
-/** Silences all 4 Paula channels and frees the sample buffer. */
+/** Silences all 4 Paula channels. */
 void audio_cleanup(void);
 
 /** Immediately silences all 4 Paula channels and stops active BGM (call before disk I/O or exit). */

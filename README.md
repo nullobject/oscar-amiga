@@ -23,20 +23,22 @@ With the unzipped MAME `oscar` ROM set in `roms/` and `vbcc` (`+kick13`),
 `vasmm68k_mot`, `NDK_INC`, `xdftool`, and `fs-uae` installed:
 
 ```sh
-# 1. Generate coverage + stage palettes (one-time from repo root)
+# 1. One-time stage palettes + coverage under out/ (from repo root)
 mkdir -p out/frames out/stages
 python3 -I tools/run1.py roms out/frames 600 60
 python3 -I tools/stages.py
 
-# 2. Build all 8 LZSS-compressed live stage packs (amiga/build/live1..8.pak)
-cd amiga && make live-assets
-
-# 3. Build and play from hard drive in FS-UAE (1 MB Chip-only A500)
-make run-play
+# 2. Build everything (stage packs, sprites, audio, transcoded logic) and play in FS-UAE
+cd amiga && make run-play
 
 # Or build and boot the 2-disk OFS floppy set (oscar-play-disk1.adf + disk2.adf)
 make run-adf-play
 ```
+
+`run`, `run-play`, `adf`, `run-adf`, `adf-play`, and `run-adf-play` automatically
+build (and rebuild when tools or `COLOURS` change) all required assets, sprite
+packs, and binaries — use `make -j` to build the 8 stages in parallel, and
+`make clean` to wipe `amiga/build/` completely.
 
 ### Controls (`oscar-play`)
 
@@ -108,13 +110,13 @@ python3 -I tools/run1.py roms out/frames 600 60          # boot -> out/frames/bo
 python3 -I tools/run3.py roms out/frames/play0 out/frames/boot.state 900 900 coin=700 start=760 play=800 dsw1=BF
 python3 -I tools/stages.py                               # per-stage palettes
 python3 -I tools/run2.py roms out/frames/attract7 out/frames/boot.state 7000 7000   # attract mode, as its stage 7 demo starts
-cd amiga && make assets && make run
+cd amiga && make run
 ```
 
-`make assets` converts both stages, records both runs and packs them
-(`build/stage1.pak` and `build/stage7.pak`, and the recordings `stage1.rec`
-and `stage7.rec`); `COLOURS=16` makes them 16 colours,
-and the program is built for the plane count of the packs. Recorded frames are
+`make run` and `make adf` automatically convert both stages, record both runs,
+and pack them (`build/stage1.pak` and `build/stage7.pak`, plus `stage1.rec`
+and `stage7.rec`); `make assets` builds just the packs, `COLOURS=16` makes them
+16 colours, and the program is built for the plane count of the packs. Recorded frames are
 numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7. The
 reference pictures for every odd frame go to `build/refs/` and
 `build/hudrefs/`. `tools/bench.sh` times the replay in fs-uae.

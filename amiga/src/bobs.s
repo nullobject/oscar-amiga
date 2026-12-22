@@ -92,6 +92,7 @@ BLITGO          macro
         xdef    _tiles_run
         xdef    _buf_copy
         xdef    _blits_finish
+        xdef    _bob_hflip_into
 
         xref    _scene_dropped
         xref    _front_row
@@ -776,3 +777,151 @@ _blits_finish:
         BLITWAIT
         move.l  (sp)+,a5
         rts
+
+;------------------------------------------------------------------------------
+; void bob_hflip_into(a0 = src BobInfo, a1 = dst BobInfo, a2 = chip_dst)
+; Horizontally flips a 1- or 2-word bob (image + mask) into chip_dst and fills
+; dst BobInfo (including BI_SLACK). Used by the on-demand H-flip cache.
+_bob_hflip_into:
+        movem.l d2-d7/a2-a4,-(sp)
+        move.w  BI_W(a0),d2
+        move.w  BI_H(a0),d5
+        move.w  BI_ROWBYTES(a0),d4
+        move.w  d5,d3
+        mulu.w  d4,d3                   ; d3.l = image byte size
+        move.l  a2,BI_IMG(a1)
+        lea     (a2,d3.l),a3
+        move.l  a3,BI_MSK(a1)
+        move.w  d2,BI_W(a1)
+        move.w  d5,BI_H(a1)
+        move.w  d4,BI_ROWBYTES(a1)
+
+        lea     bitrev_tab(pc),a3
+        move.l  BI_IMG(a0),a4
+        move.w  d5,d6
+        lsl.w   #2,d6
+        if      NB_BPP=5
+        add.w   d5,d6                   ; d6 = h * NB_BPP
+        endc
+        subq.w  #1,d6
+        cmp.w   #1,d2
+        bne.s   .w2_img
+
+        ; --- w = 1 (16px wide) ---
+.w1_img:
+        move.w  (a4)+,d0
+        moveq   #0,d1
+        move.b  d0,d1
+        move.b  (a3,d1.w),d1
+        lsl.w   #8,d1
+        lsr.w   #8,d0
+        move.b  (a3,d0.w),d1
+        move.w  d1,(a2)+
+        dbra    d6,.w1_img
+
+        move.l  BI_MSK(a0),a4
+        moveq   #0,d7                   ; OR of rightmost mask words
+        move.w  d5,d6
+        subq.w  #1,d6
+.w1_msk:
+        move.w  (a4),d0
+        adda.w  d4,a4
+        moveq   #0,d1
+        move.b  d0,d1
+        move.b  (a3,d1.w),d1
+        lsl.w   #8,d1
+        lsr.w   #8,d0
+        move.b  (a3,d0.w),d1
+        or.w    d1,d7
+        move.w  d1,(a2)+
+        move.w  d1,(a2)+
+        move.w  d1,(a2)+
+        move.w  d1,(a2)+
+        if      NB_BPP=5
+        move.w  d1,(a2)+
+        endc
+        dbra    d6,.w1_msk
+        bra.s   .calc_slack
+
+        ; --- w = 2 (32px wide) ---
+.w2_img:
+        move.w  (a4)+,d0                ; left word -> flipped right word
+        moveq   #0,d1
+        move.b  d0,d1
+        move.b  (a3,d1.w),d1
+        lsl.w   #8,d1
+        lsr.w   #8,d0
+        move.b  (a3,d0.w),d1
+        move.w  (a4)+,d0                ; right word -> flipped left word
+        moveq   #0,d2
+        move.b  d0,d2
+        move.b  (a3,d2.w),d2
+        lsl.w   #8,d2
+        lsr.w   #8,d0
+        move.b  (a3,d0.w),d2
+        move.w  d2,(a2)+
+        move.w  d1,(a2)+
+        dbra    d6,.w2_img
+
+        move.l  BI_MSK(a0),a4
+        moveq   #0,d7
+        move.w  d5,d6
+        subq.w  #1,d6
+.w2_msk:
+        move.w  (a4),d0                 ; left mask -> flipped right mask
+        moveq   #0,d1
+        move.b  d0,d1
+        move.b  (a3,d1.w),d1
+        lsl.w   #8,d1
+        lsr.w   #8,d0
+        move.b  (a3,d0.w),d1
+        move.w  2(a4),d0                ; right mask -> flipped left mask
+        adda.w  d4,a4
+        moveq   #0,d2
+        move.b  d0,d2
+        move.b  (a3,d2.w),d2
+        lsl.w   #8,d2
+        lsr.w   #8,d0
+        move.b  (a3,d0.w),d2
+        or.w    d1,d7
+        swap    d2
+        move.w  d1,d2                   ; d2.l = (rev(m1) << 16) | rev(m0)
+        move.l  d2,(a2)+
+        move.l  d2,(a2)+
+        move.l  d2,(a2)+
+        move.l  d2,(a2)+
+        if      NB_BPP=5
+        move.l  d2,(a2)+
+        endc
+        dbra    d6,.w2_msk
+
+.calc_slack:
+        moveq   #0,d0
+.sl_lp:
+        btst    d0,d7
+        bne.s   .sl_done
+        addq.w  #1,d0
+        cmp.w   #15,d0
+        blo.s   .sl_lp
+.sl_done:
+        move.w  d0,BI_SLACK(a1)
+        movem.l (sp)+,d2-d7/a2-a4
+        rts
+
+bitrev_tab:
+        dc.b $00,$80,$40,$c0,$20,$a0,$60,$e0,$10,$90,$50,$d0,$30,$b0,$70,$f0
+        dc.b $08,$88,$48,$c8,$28,$a8,$68,$e8,$18,$98,$58,$d8,$38,$b8,$78,$f8
+        dc.b $04,$84,$44,$c4,$24,$a4,$64,$e4,$14,$94,$54,$d4,$34,$b4,$74,$f4
+        dc.b $0c,$8c,$4c,$cc,$2c,$ac,$6c,$ec,$1c,$9c,$5c,$dc,$3c,$bc,$7c,$fc
+        dc.b $02,$82,$42,$c2,$22,$a2,$62,$e2,$12,$92,$52,$d2,$32,$b2,$72,$f2
+        dc.b $0a,$8a,$4a,$ca,$2a,$aa,$6a,$ea,$1a,$9a,$5a,$da,$3a,$ba,$7a,$fa
+        dc.b $06,$86,$46,$c6,$26,$a6,$66,$e6,$16,$96,$56,$d6,$36,$b6,$76,$f6
+        dc.b $0e,$8e,$4e,$ce,$2e,$ae,$6e,$ee,$1e,$9e,$5e,$de,$3e,$be,$7e,$fe
+        dc.b $01,$81,$41,$c1,$21,$a1,$61,$e1,$11,$91,$51,$d1,$31,$b1,$71,$f1
+        dc.b $09,$89,$49,$c9,$29,$a9,$69,$e9,$19,$99,$59,$d9,$39,$b9,$79,$f9
+        dc.b $05,$85,$45,$c5,$25,$a5,$65,$e5,$15,$95,$55,$d5,$35,$b5,$75,$f5
+        dc.b $0d,$8d,$4d,$cd,$2d,$ad,$6d,$ed,$1d,$9d,$5d,$dd,$3d,$bd,$7d,$fd
+        dc.b $03,$83,$43,$c3,$23,$a3,$63,$e3,$13,$93,$53,$d3,$33,$b3,$73,$f3
+        dc.b $0b,$8b,$4b,$cb,$2b,$ab,$6b,$eb,$1b,$9b,$5b,$db,$3b,$bb,$7b,$fb
+        dc.b $07,$87,$47,$c7,$27,$a7,$67,$e7,$17,$97,$57,$d7,$37,$b7,$77,$f7
+        dc.b $0f,$8f,$4f,$cf,$2f,$af,$6f,$ef,$1f,$9f,$5f,$df,$3f,$bf,$7f,$ff

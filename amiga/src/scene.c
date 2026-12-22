@@ -103,6 +103,8 @@ void tiles_run(__reg("a0") const uint16_t *cells, __reg("a1") uint8_t *dst, __re
 void buf_copy(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint16_t words,
               __reg("d1") uint16_t plane_rows);
 void blits_finish(void);
+void bob_hflip_into(__reg("a0") const struct BobInfo *src, __reg("a1") struct BobInfo *dst,
+                    __reg("a2") uint8_t *chip_dst);
 
 // These are defined in bobs.s, next to each other, so that it can reach them
 // all from one address register.
@@ -157,8 +159,15 @@ static bool ring;        // the map is taller than a buffer
 static int16_t win_rows; // tile rows in the window
 static uint16_t column_rows;   // plane rows of a column that are kept up: all of them, or the ring's
 static int32_t map_row_bytes;  // from a map cell to the one below
-static void *stage_mem; // bob_info, front_ptrs, front_map, and a byte per front id
+static void *stage_mem; // bob_info (+ flip cache slots), flip_slot[], front_ptrs, and a byte per front id
 static uint32_t stage_mem_bytes;
+#define FLIP_POOL_BYTES (20U * 1024U)
+#define FLIP_SLOTS 48
+static uint8_t *flip_pool;       // 20 KB Chip RAM on-demand H-flip cache (allocated once for live stages)
+static int16_t *flip_slot;       // per src bob id -> cached bob_info index, or -1
+static uint16_t flip_used_slots;
+static uint32_t flip_pool_ofs;
+static uint16_t flip_num_bobs;
 static int16_t view_col, view_line; // first fetched column and first buffer line of the picture being drawn
 static uint16_t view_fine;
 uint32_t scene_front_blits;
@@ -178,9 +187,9 @@ static void draw_column(int16_t col, int16_t r0) {
   int16_t n = win_rows;
   if (r0 + n > (int16_t)stage->h) n = (int16_t)(stage->h - r0);
   if (n <= 0) return;
-  int16_t slot = (int16_t)(r0 & (RING_ROWS - 1)); // (r0 is 0 without the ring)
-  int16_t first = (int16_t)(RING_ROWS - slot);    // rows before the ring's seam
-  if (first > n || !ring) first = n;
+  int16_t slot = ring ? (int16_t)(r0 & (RING_ROWS - 1)) : r0;
+  int16_t first = ring ? (int16_t)(RING_ROWS - slot) : n; // rows before the ring's seam
+  if (first > n) first = n;
   tiles_run(map_cell(r0, col), buf_addr(&clean, (int16_t)(slot * TILE_SIZE), col), stage->tile_bank, (uint16_t)first,
             map_row_bytes, TILE_STEP);
   if (n > first)
@@ -189,7 +198,7 @@ static void draw_column(int16_t col, int16_t r0) {
   clock_tick();
 }
 
-/* Blits map row @p row into the bob-free buffer's ring, both copies: the
+/* Blits map row @p row into the bob-free buffer (both copies if ring): the
  * columns of the window that starts at column @p lo. */
 static void draw_row(int16_t row, int16_t lo) {
   if ((uint16_t)row >= stage->h) return;
@@ -197,18 +206,21 @@ static void draw_row(int16_t row, int16_t lo) {
   if (c0 < 0) c0 = 0;
   if (c1 > (int16_t)stage->w) c1 = (int16_t)stage->w;
   if (c0 >= c1) return;
-  int16_t line = (int16_t)((row & (RING_ROWS - 1)) * TILE_SIZE);
+  int16_t line = ring ? (int16_t)((row & (RING_ROWS - 1)) * TILE_SIZE) : (int16_t)(row * TILE_SIZE);
   tiles_run(map_cell(row, c0), buf_addr(&clean, line, c0), stage->tile_bank, (uint16_t)(c1 - c0), 2, 2);
-  if (line < COPY_LINES) buf_copy(buf_addr(&clean, line, lo), buf_addr(&clean, (int16_t)(line + RING_LINES), lo), BUF_WORDS, TILE_ROWS);
+  if (ring && line < COPY_LINES)
+    buf_copy(buf_addr(&clean, line, lo), buf_addr(&clean, (int16_t)(line + RING_LINES), lo), BUF_WORDS, TILE_ROWS);
   clock_tick();
 }
 
-/* Copies map row @p row, both copies of it, from the bob-free buffer to @p b. */
+/* Copies map row @p row (both copies if ring) from the bob-free buffer to @p b. */
 static void copy_row(struct Buf *b, int16_t row, int16_t lo) {
-  int16_t line = (int16_t)((row & (RING_ROWS - 1)) * TILE_SIZE);
+  int16_t line = ring ? (int16_t)((row & (RING_ROWS - 1)) * TILE_SIZE) : (int16_t)(row * TILE_SIZE);
   buf_copy(buf_addr(&clean, line, lo), buf_addr(b, line, lo), BUF_WORDS, TILE_ROWS);
-  line = (int16_t)(line + RING_LINES);
-  if (line < RING_LINES + COPY_LINES) buf_copy(buf_addr(&clean, line, lo), buf_addr(b, line, lo), BUF_WORDS, TILE_ROWS);
+  if (ring) {
+    line = (int16_t)(line + RING_LINES);
+    if (line < RING_LINES + COPY_LINES) buf_copy(buf_addr(&clean, line, lo), buf_addr(b, line, lo), BUF_WORDS, TILE_ROWS);
+  }
   clock_tick();
 }
 
@@ -232,7 +244,8 @@ static void set_window(struct Buf *b, int16_t lo, int16_t r0) {
       for (short i = 0; i < n; i++) draw_column((int16_t)(first + i), r0);
       if (ring) buf_copy(buf_addr(b, 0, first), buf_addr(b, RING_LINES, first), (uint16_t)n, COPY_LINES * NB_BPP); // the second copy
     } else {
-      buf_copy(buf_addr(&clean, 0, first), buf_addr(b, 0, first), (uint16_t)n, column_rows);
+      int16_t copy_line = ring ? 0 : (int16_t)(r0 * TILE_SIZE);
+      buf_copy(buf_addr(&clean, copy_line, first), buf_addr(b, copy_line, first), (uint16_t)n, column_rows);
     }
     clock_tick();
   }
@@ -250,14 +263,16 @@ static void set_window(struct Buf *b, int16_t lo, int16_t r0) {
  * while the display is being fetched, and a few hundred cycles more before the
  * blits start were five raster lines. */
 static void column_in(struct Buf *b, int16_t col) {
-  uint8_t *dst = b->base + (int32_t)((col + COL_BIAS) << 1);
   if (b != &clean) {
-    buf_copy(clean.base + (int32_t)((col + COL_BIAS) << 1), dst, 1, column_rows);
+    int16_t line = ring ? 0 : (int16_t)(b->row0 * TILE_SIZE);
+    buf_copy(buf_addr(&clean, line, col), buf_addr(b, line, col), 1, column_rows);
   } else if (ring) {
+    uint8_t *dst = b->base + (int32_t)((col + COL_BIAS) << 1);
     draw_column(col, b->row0);
     buf_copy(dst, dst + (uint32_t)RING_LINES * SCENE_LINE_BYTES, 1, COPY_LINES * NB_BPP);
   } else if ((uint16_t)col < stage->w) {
-    tiles_run(stage->map + col, dst, stage->tile_bank, (uint16_t)win_rows, map_row_bytes, TILE_STEP);
+    tiles_run(map_cell(b->row0, col), buf_addr(&clean, (int16_t)(b->row0 * TILE_SIZE), col), stage->tile_bank,
+              (uint16_t)win_rows, map_row_bytes, TILE_STEP);
   }
   clock_tick();
 }
@@ -300,12 +315,28 @@ bool scene_init(void) {
 static void stage_mem_free(void) {
   if (stage_mem) FreeMem(stage_mem, stage_mem_bytes);
   stage_mem = NULL;
+  flip_slot = NULL;
+  flip_used_slots = 0;
+  flip_pool_ofs = 0;
+  flip_num_bobs = 0;
+}
+
+static void flip_cache_reset(void) {
+  flip_used_slots = 0;
+  flip_pool_ofs = 0;
+  if (flip_slot) {
+    for (uint16_t i = 0; i < flip_num_bobs; i++) flip_slot[i] = -1;
+  }
 }
 
 void scene_cleanup(void) {
   buf_free(&bufs[0]);
   buf_free(&bufs[1]);
   buf_free(&clean);
+  if (flip_pool) {
+    FreeMem(flip_pool, FLIP_POOL_BYTES);
+    flip_pool = NULL;
+  }
   stage_mem_free();
 }
 
@@ -317,15 +348,29 @@ bool scene_stage(const struct Stage *s) {
   if (!s) return true;
   if (s->w > MAX_LEVEL_W || s->h > MAX_LEVEL_H) return false;
   ring = s->h > BUF_ROWS;
-  win_rows = ring ? RING_ROWS : (int16_t)s->h;
+  win_rows = (s->h > RING_ROWS) ? RING_ROWS : (int16_t)s->h;
   column_rows = (uint16_t)((ring ? RING_LINES + COPY_LINES : win_rows * TILE_SIZE) * NB_BPP);
   map_row_bytes = (int32_t)s->w * 2;
-  stage_mem_bytes = (uint32_t)s->num_bobs * sizeof(struct BobInfo) + (uint32_t)s->num_front * sizeof(struct FrontPtrs) + s->num_front;
+  uint16_t extra_slots = s->spr_lut ? FLIP_SLOTS : 0;
+  uint32_t flip_map_bytes = s->spr_lut ? ((uint32_t)s->num_bobs * 2U) : 0;
+  if (s->spr_lut && !flip_pool) {
+    flip_pool = AllocMem(FLIP_POOL_BYTES, MEMF_CHIP);
+    if (!flip_pool) return false;
+  }
+  stage_mem_bytes = (uint32_t)(s->num_bobs + extra_slots) * sizeof(struct BobInfo) +
+                    flip_map_bytes + (uint32_t)s->num_front * sizeof(struct FrontPtrs) + s->num_front;
   stage_mem = AllocMem(stage_mem_bytes, MEMF_PUBLIC | MEMF_CLEAR);
   if (!stage_mem) return false;
   stage = s;
   bob_info = stage_mem;
-  front_ptrs = (struct FrontPtrs *)(bob_info + s->num_bobs);
+  uint8_t *after_bi = (uint8_t *)(bob_info + s->num_bobs + extra_slots);
+  if (s->spr_lut) {
+    flip_slot = (int16_t *)after_bi;
+    flip_num_bobs = s->num_bobs;
+    after_bi += flip_map_bytes;
+    flip_cache_reset();
+  }
+  front_ptrs = (struct FrontPtrs *)after_bi;
   front_map = s->front; // reuse stage.front in-place (has a zeroed trailing row)
   uint8_t *solid = (uint8_t *)(front_ptrs + s->num_front); // front ids whose mask is the whole tile
   front_last_col = (int16_t)(s->w - 1);
@@ -376,7 +421,11 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
   view_line = ring ? (int16_t)(cam_y & (RING_LINES - 1)) : cam_y;
   view_fine = (uint16_t)((16 - (cam_x & 15)) & 15);
   int16_t lo = (int16_t)(view_col - DRAW_LEFT);
-  int16_t r0 = ring ? (int16_t)(cam_y >> 4) : 0; // the window's first row: every row is in it without the ring
+  int16_t r0 = (int16_t)(cam_y >> 4);
+  if (!ring) {
+    if (r0 < 0) r0 = 0;
+    if (r0 + win_rows > (int16_t)stage->h) r0 = (int16_t)(stage->h - win_rows);
+  }
 
   // The clean buffer first, so the erase copies today's tiles: wherever a
   // column or row has changed under an old bob, the back buffer is about to
@@ -397,8 +446,8 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
   bd_lo = lo;
   bd_win_y = (int16_t)(r0 << 4);
   bd_win_lines = (int16_t)(win_rows << 4);
-  bd_top = (int16_t)((r0 & (RING_ROWS - 1)) << 4);
-  bd_row0 = (int16_t)(r0 & ~(RING_ROWS - 1));
+  bd_top = ring ? (int16_t)((r0 & (RING_ROWS - 1)) << 4) : (int16_t)(r0 << 4);
+  bd_row0 = ring ? (int16_t)(r0 & ~(RING_ROWS - 1)) : 0;
   bd_rect = bd_rect_first = b->rects;
   b->rect_window = bd_base;
   bd_rect_end = b->rects + MAX_DRAWN;
@@ -408,8 +457,47 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
 
 void scene_bobs(const uint16_t *records, uint16_t count) {
   uint32_t t = clock_tick();
-  for (; count > 8; count -= 8, records += 8 * 3) {
-    bobs_draw(records, 8);
+  if (flip_pool && flip_slot && count > 0) {
+    /* Resolve any H-flip bob IDs (bit 14 set) via the on-demand 20 KB Chip-RAM cache
+     * BEFORE starting bobs_draw. Pass 1 populates cache misses (flushing once if full,
+     * while rw[] still holds original src_ids); Pass 2 rewrites rw[] in place. */
+    uint16_t *rw = (uint16_t *)records;
+    uint8_t flushed = 0;
+    uint8_t any_flip = 0;
+    for (uint16_t i = 0; i < count; i++) {
+      uint16_t raw = rw[i * 3 + 2];
+      if (!(raw & 0x4000)) continue;
+      any_flip = 1;
+      uint16_t src_id = (uint16_t)(raw & 0x3FFF);
+      if (src_id >= flip_num_bobs || flip_slot[src_id] >= 0) continue;
+      const struct BobInfo *sbi = &bob_info[src_id];
+      uint32_t need = (uint32_t)sbi->h * sbi->row_bytes * 2U;
+      if (flip_used_slots >= FLIP_SLOTS || flip_pool_ofs + need > FLIP_POOL_BYTES) {
+        if (flushed) continue; /* >20KB distinct new flips in one frame: fall back to unflipped */
+        flip_cache_reset();
+        flushed = 1;
+        i = (uint16_t)-1; /* restarts at i = 0 cleanly since rw[] is untouched */
+        continue;
+      }
+      uint16_t cid = (uint16_t)(flip_num_bobs + flip_used_slots);
+      bob_hflip_into(sbi, &bob_info[cid], flip_pool + flip_pool_ofs);
+      flip_slot[src_id] = (int16_t)cid;
+      flip_used_slots++;
+      flip_pool_ofs += need;
+    }
+    if (any_flip) {
+      for (uint16_t i = 0; i < count; i++) {
+        uint16_t raw = rw[i * 3 + 2];
+        if (!(raw & 0x4000)) continue;
+        uint16_t src_id = (uint16_t)(raw & 0x3FFF);
+        int16_t cid = (src_id < flip_num_bobs) ? flip_slot[src_id] : -1;
+        uint16_t use_id = (cid >= 0) ? (uint16_t)cid : src_id;
+        rw[i * 3 + 2] = (uint16_t)(use_id | (raw & 0x8000));
+      }
+    }
+  }
+  for (; count > 24; count -= 24, records += 24 * 3) {
+    bobs_draw(records, 24);
     clock_tick();
   }
   bobs_draw(records, count);

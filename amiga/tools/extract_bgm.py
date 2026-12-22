@@ -208,17 +208,17 @@ def build_opl_patch_waves(rom, pptr, is_bass):
     w_atk = synthesize_opl_cycle(pbytes, n_samples, km, kc, mtl_db)
     w_sus = synthesize_opl_cycle(pbytes, n_samples, km, kc, sus_db)
 
-    # Derive attack-stage duration (in 25 Hz pictures) from real modulator decay rate mDR
+    # Derive attack-stage duration (in 50 Hz VBlank ticks) from real modulator decay rate mDR
     if mdr >= 8:
-        atk_pics = 1
-    elif mdr >= 5:
         atk_pics = 2
-    elif mdr >= 3:
-        atk_pics = 3
-    elif mdr >= 1:
+    elif mdr >= 5:
         atk_pics = 4
+    elif mdr >= 3:
+        atk_pics = 6
+    elif mdr >= 1:
+        atk_pics = 8
     else:
-        atk_pics = 3
+        atk_pics = 6
 
     # Derive sustain volume multiplier (Q6: 64 = 1.0x bgm_vol_lo) from real carrier cDR/cSL:
     # held organ/brass (cDR==0) sustains fuller; percussive plucks (cDR>=3, cSL>=10) drop crisper
@@ -375,7 +375,7 @@ def main():
         chans = get_song_channels(rom, cmd)
         tempo = find_main_tempo(rom, chans)
         tick_hz = 868.0556 * tempo / 65536.0
-        step_q8 = max(16, int(round((tick_hz / 3.0 / 25.0) * 256.0)))
+        step_q8 = max(8, int(round((tick_hz / 3.0 / 50.0) * 256.0)))
         v_ofs = []
         looped = False
         for vi, (ch, oadd) in enumerate(zip(ch_list, oct_adds)):
@@ -454,7 +454,7 @@ def main():
         '  uint16_t sus_ofs;   /* byte offset into bgm_wave_data (Sustain FM cycle) */',
         '  uint8_t  len_words; /* Paula ac_len (8 for 16B, 16 for 32B) */',
         '  uint8_t  per_shift; /* 1 for 32B 1-cycle Bass, 0 for 16B or 32B 2-cycle */',
-        '  uint8_t  atk_pics;  /* 25 Hz pictures before morphing ATK -> SUS */',
+        '  uint8_t  atk_pics;  /* 50 Hz VBlank ticks before morphing ATK -> SUS */',
         '  uint8_t  sus_vol;   /* sustain vol multiplier (Q6: 64 = 1.0x bgm_vol_lo) */',
         '};',
         '',
@@ -472,7 +472,7 @@ def main():
         'struct BgmSong {',
         '  uint8_t cmd;',
         '  uint8_t looped;',
-        '  uint16_t step_q8;      /* sub-ticks per 25 Hz picture (8.8 fixed point) */',
+        '  uint16_t step_q8;      /* sub-ticks per 50 Hz VBlank (8.8 fixed point) */',
         '  uint16_t voice_ofs[3]; /* 0=Bass(AUD0), 1=Arp(AUD1), 2=Lead(AUD2) */',
         '};',
         '',

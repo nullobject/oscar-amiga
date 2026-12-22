@@ -378,6 +378,33 @@ _oscar_stage_advance_c:
         movem.l (sp)+,d2-d7/a2-a6
         rts
 
+        ifd     LIVE_GAME
+        xdef    _audio_vbl_isr
+        xdef    _audio_get_vbr
+        xdef    _audio_vbl_count
+        xref    _audio_update_vbl
+
+; 50 Hz Level-3 VERTB interrupt handler: ticks Paula BGM/SFX with crystal-locked timing.
+_audio_vbl_isr:
+        movem.l d0-d1/a0-a1,-(sp)
+        lea     $dff000,a0
+        move.w  $01e(a0),d0             ; INTREQR (16-bit word read)
+        and.w   #$0020,d0               ; INTF_VERTB?
+        beq.s   .vbl_ret
+        move.w  #$0020,$09c(a0)         ; clear VERTB in INTREQ
+        move.w  #$0020,$09c(a0)         ; safe on fast CPUs
+        addq.l  #1,_audio_vbl_count
+        jsr     _audio_update_vbl
+.vbl_ret:
+        movem.l (sp)+,d0-d1/a0-a1
+        rte
+
+; Supervisor helper to read VBR on 68010+ CPUs (only called if AFF_68010 is set).
+_audio_get_vbr:
+        dc.w    $4e7a,$0801             ; movec vbr,d0
+        rte
+        endc
+
 ; ------------------------------------------------------------------
 ; Virtual RAM & I/O state
 ; ------------------------------------------------------------------
@@ -438,3 +465,6 @@ _oscar_idle_override:     dc.w    -1
 _oscar_idle_sub_override: dc.w    -1
 _oscar_stage_bank:        dc.l    0
 _oscar_bank_all:          dc.l    0
+        ifd     LIVE_GAME
+_audio_vbl_count:         dc.l    0
+        endc

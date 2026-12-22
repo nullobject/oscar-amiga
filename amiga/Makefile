@@ -160,6 +160,10 @@ live-assets:
 	  (cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl pkl $$s amiga/build/live_stage$$n) || exit 1; \
 	  $(PY) tools/pack_stage.py build/live_stage$$n build/live$$n.pak || exit 1; \
 	done
+	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
+
+verify-sprites:
+	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
 
 $(LIVE_PACKS):
 	@echo "$@ is missing: run 'make live-assets' first"; false

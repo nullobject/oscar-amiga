@@ -29,6 +29,7 @@ FONT_SHIFT      equ     5               ; 32 bytes
         xdef    _hud_put
         xdef    _hud_update
         xdef    _hud_draw
+        xdef    _hud_draw_limit
 
         section code,code
 
@@ -119,8 +120,12 @@ ROWOFF  set     ROWOFF+HUD_LINE_BYTES
         bra.w   hud_next
         endm
 
-; void hud_draw(void): bring the back buffer up to date with hud_want.
+; void hud_draw(void): bring the back buffer up to date with hud_want (all queued cells).
+; void hud_draw_limit(d0.w max_cells): draw at most max_cells queued cells (0 = unlimited),
+; deferring any remainder on the back buffer's list to the next picture to prevent spikes.
 _hud_draw:
+        moveq   #0,d0
+_hud_draw_limit:
         lea     _hud_list,a0            ; nothing on the back buffer's list, as in most pictures?
         lea     _hud_list_top,a1
         tst.w   _hud_back
@@ -130,8 +135,12 @@ _hud_draw:
 .which  cmp.l   (a1),a0
         bne.s   .some
         rts
-.some   movem.l d2-d4/a2-a6,-(sp)
-        lea     _hud_list,a3
+.some   movem.l d2-d5/a2-a6,-(sp)
+        move.w  d0,d5                   ; d5.w = budget (0 = unlimited)
+        bne.s   .has_lim
+        move.w  #HUD_CELLS,d5
+.has_lim:
+        lea     _hud_list,a3            ; a3 = list base
         lea     _hud_listed,a5
         lea     _hud_have,a6
         lea     _hud_list_top,a0
@@ -143,13 +152,13 @@ _hud_draw:
         lea     HUD_CELLS*2(a6),a6
         addq.l  #4,a0
         move.l  _hud_buf+4,d4
-.first  move.l  (a0),a4                 ; the list's end
-        move.l  a3,(a0)                 ; and it is empty again
+.first  move.l  (a0),a4                 ; a4 = list top (we pop from -(a4)!)
+        move.l  a0,-(sp)                ; save &hud_list_top[back]
         moveq   #0,d1
         bra.w   hud_next
 
 hud_cell:
-        move.w  (a3)+,d0                ; cell
+        move.w  -(a4),d0                ; pop cell from top of list
         sf      (a5,d0.w)
         add.w   d0,d0
         lea     _hud_want,a0
@@ -159,6 +168,7 @@ hud_cell:
         beq.w   hud_next
         move.w  d2,(a6,d0.w)
         addq.l  #1,_hud_drawn
+        subq.w  #1,d5                   ; consume 1 cell of draw budget
         lea     _hud_cell_off,a0
         move.l  d4,a1
         add.w   (a0,d0.w),a1
@@ -198,9 +208,14 @@ hud_cell:
         bra.w   hud_cell_22             ; 3 -> 3
 
 hud_next:
-        cmp.l   a4,a3
+        cmp.l   a3,a4                   ; any cells left?
+        beq.s   .hud_done
+        tst.w   d5                      ; budget left?
         bne.w   hud_cell
-        movem.l (sp)+,d2-d4/a2-a6
+.hud_done:
+        move.l  (sp)+,a0
+        move.l  a4,(a0)                 ; save updated hud_list_top[back]
+        movem.l (sp)+,d2-d5/a2-a6
         rts
 
 hud_cell_00:    HUDCELL 0,0

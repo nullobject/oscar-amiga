@@ -14,6 +14,9 @@
 #include "copper.h"
 #include "scene.h"
 #include "stage.h"
+#if defined(LIVE_GAME)
+#include "audio.h"
+#endif
 
 extern struct Custom custom;
 
@@ -37,7 +40,9 @@ struct PackHeaderCommon {
 void disk_begin(void) {
   custom.dmacon = DMAF_RASTER;
   blit_wait();
-#if !defined(OSINT)
+#if defined(LIVE_GAME)
+  audio_vbl_remove();
+#elif !defined(OSINT)
   custom.intena = INTF_SETCLR | INTF_INTEN;
 #endif
   DisownBlitter(); // the floppy's driver decodes its tracks with the blitter, and would wait for it for ever
@@ -46,7 +51,9 @@ void disk_begin(void) {
 void disk_end(void) {
   OwnBlitter();
   WaitBlit();
-#if !defined(OSINT)
+#if defined(LIVE_GAME)
+  audio_vbl_install();
+#elif !defined(OSINT)
   // The system's interrupt handlers (its vertical blank chain above all) take
   // about nine raster lines of every frame from the drawing, and nothing here
   // needs them while it draws: the button is polled and the display is our

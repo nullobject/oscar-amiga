@@ -98,28 +98,30 @@ _sprites_build_live:
         and.w   #3,d3
         or.b    d3,d7                   ; d7.b = want_key (0..63), d7.w bit 15 = flash
 
-        ; ---- ULTRA-FAST PATH: consecutive w=1, h=2 horizontal 32x32 pair! ----
-        ; Check (d0 & $1E00) == $0800 (h==2, w==1) and next entry exists (a0+8 < a4)
+        ; ---- FAST PATH 1: 16x16 (w=1, h=1) with zero stack spills! ----
         move.w  d0,d3
         and.w   #$1E00,d3
+        beq.w   .fast_16x16
+
+        ; ---- FAST PATH 2: w=1, h=2 (32x32 horizontal pair OR 16x32 tall bob) ----
         cmp.w   #$0800,d3
         bne.w   .decode_general
         lea     8(a0),a3                ; temporarily peek next entry (reload a3 if fallback!)
         cmpa.l  a4,a3
-        bhs.w   .reload_a3_general
+        bhs.w   .try_fast_tall
         cmp.w   (a3),d0                 ; exact same enable|fy|fx|h|w|y0?
-        bne.w   .reload_a3_general
+        bne.w   .try_fast_tall
         move.w  4(a3),d3                ; d2b = spr[offs+6]
         move.w  d3,d4
         eor.w   d2,d4
         and.w   #$F000,d4               ; same colour?
-        bne.w   .reload_a3_general
+        bne.w   .try_fast_tall
         sub.w   d2,d3
         and.w   #$01FF,d3
         cmp.w   #16,d3                  ; raw x1 - x0 == 16 (entry 0 right, entry 1 left)?
         beq.s   .w_right_first
         cmp.w   #496,d3                 ; raw x1 - x0 == -16 (entry 0 left, entry 1 right)?
-        bne.w   .reload_a3_general
+        bne.w   .try_fast_tall
 
         ; Left-first pair (dx = -16): entry 0 is left (c1), entry 1 is right (c0), x_left = 240 - x0
         move.w  2(a3),d4                ; c0 (right half)
@@ -140,7 +142,7 @@ _sprites_build_live:
         moveq   #0,d5
         move.w  (a2,d4.w),d5            ; widx
         cmp.w   #$FFFF,d5
-        beq.w   .reload_a3_general
+        beq.w   .try_fast_tall
 
         ; Compute wide_entry pointer: a2 + 8192(a2).l + widx * 6
         and.w   #$07FE,d3               ; d3 = c1 (left half even code)
@@ -151,6 +153,15 @@ _sprites_build_live:
         add.l   8192(a2),d5             ; + wide_ents_byte_ofs
         lea     (a2,d5.l),a3            ; a3 = wide_entry ptr (6 bytes each)
 
+        ; Inline fast check on entry 0 (95%+ hit rate, zero stack traffic!)
+        cmp.w   (a3),d3
+        bne.s   .w_slow_scan
+        move.b  2(a3),d4
+        and.b   #$3F,d4
+        cmp.b   d7,d4
+        beq.s   .w_emit_a3
+
+.w_slow_scan:
         ; Scan wide_entries matching c1 (word) and (key & $3F) == want_key (or flip fallback)
         move.l  a4,-(sp)                ; save end_ptr
         suba.l  a4,a4                   ; best = NULL
@@ -177,7 +188,10 @@ _sprites_build_live:
 .w_done_scan:
         move.l  a4,d5                   ; found match?
         beq.s   .w_no_match
+        movea.l a4,a3                   ; a3 = matched wide_entry
+        move.l  (sp)+,a4                ; restore end_ptr immediately!
 
+.w_emit_a3:
         ; Decode x0, y0 for the 32x32 pair (d1 = 240 or 224 depending on pair order!)
         and.w   #$01FF,d2
         btst    #8,d2
@@ -207,9 +221,9 @@ _sprites_build_live:
         cmp.w   #MAX_LIVE_BOBS,d6
         bhs.s   .w_skip_pair
 
-        ; Emit 32x32 bob from best (a4): [2]=key, [3]=tx_ty, [4..5]=bid
+        ; Emit 32x32 bob from matched (a3): [2]=key, [3]=tx_ty, [4..5]=bid
         moveq   #0,d0
-        move.b  3(a4),d0                ; tx_ty
+        move.b  3(a3),d0                ; tx_ty
         move.w  d0,d3
         lsr.w   #4,d3                   ; tx (0..15)
         add.w   d2,d3                   ; + x_left
@@ -217,7 +231,7 @@ _sprites_build_live:
         move.w  d3,(a1)+                ; dst[0] = wx
 
         and.w   #15,d0                  ; ty & 15
-        btst    #6,2(a4)                ; ty >= 16?
+        btst    #6,2(a3)                ; ty >= 16?
         beq.s   .w_tylo
         add.w   #16,d0
 .w_tylo:
@@ -225,7 +239,7 @@ _sprites_build_live:
         add.w   a6,d0                   ; + base_y
         move.w  d0,(a1)+                ; dst[1] = wy
 
-        move.w  4(a4),d0                ; bid
+        move.w  4(a3),d0                ; bid
         tst.w   d7
         bpl.s   .w_nf
         or.w    #$8000,d0               ; flag solid-white hit flash for bobs_draw
@@ -233,13 +247,205 @@ _sprites_build_live:
         addq.w  #1,d6
 
 .w_skip_pair:
-        move.l  (sp)+,a4                ; restore end_ptr
         lea     8196(a2),a3             ; restore entries ptr
         add.w   #16,a0                  ; consumed BOTH entries!
         bra.w   .outer
 
 .w_no_match:
         move.l  (sp)+,a4                ; restore end_ptr
+.try_fast_tall:
+        ; Unpaired w=1, h=2 tall 16x32 bob fast path (zero stack spills!)
+        move.w  2(a0),d4
+        and.w   #$07FE,d4
+        add.w   #4096,d4
+        moveq   #0,d5
+        move.w  (a2,d4.w),d5            ; eidx = tall_ofs[code >> 1]
+        cmp.w   #$FFFF,d5
+        beq.w   .reload_a3_general      ; fallback to two 16x16 cells
+
+        and.w   #$01FF,d2
+        btst    #8,d2
+        beq.s   .ft_xp
+        sub.w   #$0200,d2
+.ft_xp:
+        neg.w   d2
+        add.w   #240,d2                 ; d2 = x0
+        cmp.w   #256,d2
+        bge.s   .ft_skip
+        cmp.w   #-16,d2
+        ble.s   .ft_skip
+
+        and.w   #$01FF,d0
+        btst    #8,d0
+        beq.s   .ft_yp
+        sub.w   #$0200,d0
+.ft_yp:
+        neg.w   d0
+        add.w   #240-16,d0              ; d0 = py_top = y0 - 16
+        cmp.w   #248,d0
+        bge.s   .ft_skip
+        cmp.w   #-24,d0
+        ble.s   .ft_skip
+
+        cmp.w   #MAX_LIVE_BOBS,d6
+        bhs.s   .ft_skip
+
+        lea     8196(a2),a3
+        lsl.l   #2,d5
+        adda.l  d5,a3                   ; a3 = entry ptr
+        move.b  (a3),d4
+        move.b  d4,d5
+        and.b   #$3F,d5
+        cmp.b   d7,d5
+        beq.s   .ft_emit
+        tst.b   d4
+        bmi.s   .ft_emit
+        move.l  a3,d3                   ; d3 = best ptr
+        move.b  d7,d1
+        and.b   #3,d1
+.ft_sc:
+        and.b   #3,d5
+        cmp.b   d1,d5
+        bne.s   .ft_sm
+        move.l  a3,d3
+.ft_sm:
+        addq.l  #4,a3
+        move.b  (a3),d4
+        move.b  d4,d5
+        and.b   #$3F,d5
+        cmp.b   d7,d5
+        beq.s   .ft_emit
+        tst.b   d4
+        bpl.s   .ft_sc
+        and.b   #3,d5
+        cmp.b   d1,d5
+        beq.s   .ft_emit
+        movea.l d3,a3
+.ft_emit:
+        moveq   #0,d4
+        move.b  1(a3),d4                ; tx_ty
+        move.w  d4,d5
+        lsr.w   #4,d5                   ; tx
+        add.w   d2,d5                   ; + x0
+        add.w   a5,d5                   ; + cam_x
+        move.w  d5,(a1)+                ; dst[0] = wx
+
+        and.w   #15,d4                  ; ty & 15
+        btst    #6,(a3)                 ; ty >= 16?
+        beq.s   .ft_tylo
+        add.w   #16,d4
+.ft_tylo:
+        add.w   d0,d4                   ; + py_top
+        add.w   a6,d4                   ; + base_y
+        move.w  d4,(a1)+                ; dst[1] = wy
+
+        move.w  2(a3),d4                ; bid
+        tst.w   d7
+        bpl.s   .ft_nf
+        or.w    #$8000,d4
+.ft_nf: move.w  d4,(a1)+                ; dst[2] = bid
+        addq.w  #1,d6
+.ft_skip:
+        lea     8196(a2),a3             ; restore entries ptr
+        addq.l  #8,a0
+        bra.w   .outer
+
+.fast_16x16:
+        ; Fast path for w=1, h=1 (16x16): zero stack traffic!
+        and.w   #$01FF,d2
+        btst    #8,d2
+        beq.s   .f16_xp
+        sub.w   #$0200,d2
+.f16_xp:
+        neg.w   d2
+        add.w   #240,d2                 ; d2 = x0
+        cmp.w   #256,d2
+        bge.s   .f16_next
+        cmp.w   #-16,d2
+        ble.s   .f16_next
+
+        and.w   #$01FF,d0
+        btst    #8,d0
+        beq.s   .f16_yp
+        sub.w   #$0200,d0
+.f16_yp:
+        neg.w   d0
+        add.w   #240,d0                 ; d0 = y0
+        cmp.w   #248,d0
+        bge.s   .f16_next
+        cmp.w   #-8,d0
+        ble.s   .f16_next
+
+        move.w  2(a0),d4
+        and.w   #$07FF,d4
+        add.w   d4,d4
+        moveq   #0,d5
+        move.w  (a2,d4.w),d5            ; eidx = code_ofs[cd]
+        cmp.w   #$FFFF,d5
+        beq.s   .f16_miss
+        cmp.w   #MAX_LIVE_BOBS,d6
+        bhs.s   .f16_next
+
+        lsl.l   #2,d5
+        adda.l  d5,a3                   ; a3 = entry ptr (restore 8196(a2) after!)
+        move.b  (a3),d4
+        move.b  d4,d5
+        and.b   #$3F,d5
+        cmp.b   d7,d5
+        beq.s   .f16_emit
+        tst.b   d4
+        bmi.s   .f16_emit
+        move.l  a3,d3                   ; d3 = best ptr
+        move.b  d7,d1
+        and.b   #3,d1
+.f16_sc:
+        and.b   #3,d5
+        cmp.b   d1,d5
+        bne.s   .f16_sm
+        move.l  a3,d3
+.f16_sm:
+        addq.l  #4,a3
+        move.b  (a3),d4
+        move.b  d4,d5
+        and.b   #$3F,d5
+        cmp.b   d7,d5
+        beq.s   .f16_emit
+        tst.b   d4
+        bpl.s   .f16_sc
+        and.b   #3,d5
+        cmp.b   d1,d5
+        beq.s   .f16_emit
+        movea.l d3,a3
+.f16_emit:
+        moveq   #0,d4
+        move.b  1(a3),d4                ; tx_ty
+        move.w  d4,d5
+        lsr.w   #4,d5                   ; tx
+        add.w   d2,d5                   ; + x0
+        add.w   a5,d5                   ; + cam_x
+        move.w  d5,(a1)+                ; dst[0] = wx
+
+        and.w   #15,d4                  ; ty
+        add.w   d0,d4                   ; + y0
+        add.w   a6,d4                   ; + base_y
+        move.w  d4,(a1)+                ; dst[1] = wy
+
+        move.w  2(a3),d4                ; bid
+        tst.w   d7
+        bpl.s   .f16_nf
+        or.w    #$8000,d4
+.f16_nf:
+        move.w  d4,(a1)+                ; dst[2] = bid
+        addq.w  #1,d6
+        lea     8196(a2),a3             ; restore entries ptr
+.f16_next:
+        addq.l  #8,a0
+        bra.w   .outer
+.f16_miss:
+        addq.l  #1,_sprites_missing
+        addq.l  #8,a0
+        bra.w   .outer
+
 .reload_a3_general:
         lea     8196(a2),a3             ; restore entries ptr
 

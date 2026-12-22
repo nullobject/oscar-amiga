@@ -562,8 +562,8 @@ void scene_bobs(const uint16_t *records, uint16_t count) {
       rw[i * 3 + 2] = (uint16_t)(use_id | (raw & 0x8000));
     }
   }
-  for (; count > 24; count -= 24, records += 24 * 3) {
-    bobs_draw(records, 24);
+  for (; count > 16; count -= 16, records += 16 * 3) {
+    bobs_draw(records, 16);
     clock_tick();
   }
   bobs_draw(records, count);

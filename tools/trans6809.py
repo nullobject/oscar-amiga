@@ -679,6 +679,7 @@ class Transcoder:
             which, self.code, st['subs'], self.jtabs, self.tables, self.site_tables)
         self._sorted_addrs = sorted(self.code)
         self._addr_idx = {a: i for i, a in enumerate(self._sorted_addrs)}
+        self._hud_dirty_marked = False
         self._prepare_peepholes()
         self._build_paged_rom()
 
@@ -758,6 +759,10 @@ class Transcoder:
                     self.skip_insns.add(a)
                 elif a in (0x9908, 0x9909, 0x990B, 0xE57D, 0xE57E, 0xE580, 0xACB9, 0xACBA, 0xACBE):
                     self.skip_insns.add(a)
+                # Fast-path for hit_enemy_shots ($AB73..$AC02): keeps exact m_ABBA / m_AC04 handlers
+                elif 0xAB75 <= a <= 0xAC02 and a != 0xABBA:
+                    if a < 0xABBA or a > 0xABCC:
+                        self.skip_insns.add(a)
                 # Skip vblank_wait ($EE1A..$EE26 and $EEF0..$EEF5) spin-waits + unused arcade palette RAM cycling ($EE35..$EEBC)!
                 elif 0xEE1C <= a <= 0xEE26 or 0xEE35 <= a <= 0xEEBC or 0xEEF2 <= a <= 0xEEF5:
                     self.skip_insns.add(a)
@@ -924,6 +929,9 @@ class Transcoder:
             return f'${val:02X}(a4)'
         if kind == 'ext':
             if val < 0x3C00:
+                if is_write and self.which == 'main' and 0x2000 <= val < 0x2800 and not self._hud_dirty_marked:
+                    self.emit('\tst\t_oscar_hud_dirty')
+                    self._hud_dirty_marked = True
                 return f'${val:04X}(a4)'
             if val >= self.rom_lo:
                 pofs = self._rom_packed_ofs(val)
@@ -1061,26 +1069,47 @@ class Transcoder:
             if not ind and not is_write and reg in ('X', 'Y') and acc in ('A', 'B'):
                 cbase = self._reg_const_rom(reg)
                 if cbase is not None:
-                    # Check if acc is proven non-negative with tight upper bound from immediately preceding insn
+                    # Simulate forward interval [lo, hi] across up to 4 contiguous preceding instructions
+                    # (handles AND + LSR + ASL/LSL chains like ANDA #$03; ASLA -> [0, 6]!).
                     lo_off, hi_off = -128, 127
                     idx_a = self._addr_idx.get(self.cur_addr, -1)
                     if idx_a > 0:
-                        for back in range(1, min(4, idx_a + 1)):
-                            pt = self.code[self._sorted_addrs[idx_a - back]][1]
-                            pf = self.code[self._sorted_addrs[idx_a - back]][2]
-                            if pf != 'next': break
+                        win = []
+                        cur_chk = self.cur_addr
+                        for back in range(1, min(5, idx_a + 1)):
+                            pa = self._sorted_addrs[idx_a - back]
+                            pn, pt, pf, _, _ = self.code[pa]
+                            if pf != 'next' or pa + pn != cur_chk or cur_chk in self.branch_targets:
+                                break
+                            win.append(pt)
+                            cur_chk = pa
+                        win.reverse()
+                        lo_b, hi_b = None, None
+                        for pt in win:
                             pmn = pt.split()[0]
                             parg = pt.split(None, 1)[1] if ' ' in pt else ''
-                            if pmn == f'LSR{acc}':
-                                lo_off = 0
-                                hi_off = hi_off >> 1 if hi_off < 127 else 127
-                            elif pmn == f'AND{acc}' and parg.startswith('#$'):
+                            if pmn == f'AND{acc}' and parg.startswith('#$'):
                                 msk = int(parg[2:], 16)
-                                if msk < 0x80:
-                                    lo_off = 0; hi_off = min(hi_off, msk)
-                                break
-                            elif pmn in (f'LD{acc}', f'ADD{acc}', f'SUB{acc}', f'OR{acc}', f'EOR{acc}', f'ASL{acc}', f'LSL{acc}', f'INC{acc}', f'DEC{acc}', 'LDD', 'TFR', 'EXG'):
-                                break
+                                lo_b, hi_b = 0, (msk if lo_b is None else min(hi_b, msk))
+                            elif pmn == f'LSR{acc}':
+                                if lo_b is None:
+                                    lo_b, hi_b = 0, 127
+                                else:
+                                    lo_b, hi_b = lo_b >> 1, hi_b >> 1
+                            elif pmn in (f'ASL{acc}', f'LSL{acc}'):
+                                if lo_b is not None and (hi_b << 1) < 128:
+                                    lo_b, hi_b = lo_b << 1, hi_b << 1
+                                else:
+                                    lo_b, hi_b = None, None
+                            elif pmn in (f'LD{acc}', f'ADD{acc}', f'SUB{acc}', f'OR{acc}', f'EOR{acc}',
+                                         f'INC{acc}', f'DEC{acc}', f'NEG{acc}', f'COM{acc}', f'CLR{acc}',
+                                         'LDD', 'ADDD', 'SUBD', 'TFR', 'EXG', 'MUL', 'ABX', 'SEX'):
+                                if pmn == f'CLR{acc}':
+                                    lo_b, hi_b = 0, 0
+                                else:
+                                    lo_b, hi_b = None, None
+                        if lo_b is not None and hi_b < 128:
+                            lo_off, hi_off = lo_b, hi_b
                     if self._rom_contiguous(cbase + lo_off, cbase + hi_off + (1 if is_word else 0)):
                         pofs = self._rom_packed_ofs(cbase)
                         self.emit(f'\tlea\t${pofs:04X}(a5),a0')
@@ -1309,7 +1338,15 @@ class Transcoder:
 
     def transcode_insn(self, a):
         self.cur_addr = a
+        if a in self.branch_targets:
+            self._hud_dirty_marked = False
         n, text, flow, tg, dref = self.code[a]
+        if flow != 'next':
+            # Next instruction starts a new control-flow region
+            self._hud_dirty_reset_next = True
+        elif getattr(self, '_hud_dirty_reset_next', False):
+            self._hud_dirty_marked = False
+            self._hud_dirty_reset_next = False
         parts = text.split(None, 1)
         mn = parts[0]
         arg = parts[1] if len(parts) > 1 else ''
@@ -1334,6 +1371,13 @@ class Transcoder:
             # Mark HUD text palette dirty whenever palette_load ($E97C) runs
             if a == 0xE97C:
                 self.emit('\tst\t_oscar_pal_dirty')
+            # Mark HUD text_ram dirty whenever any text helper runs or a register loads $2000-$27FF
+            if not self._hud_dirty_marked and (a in (0xEDD3, 0xEDE0, 0xEF50, 0xF30A) or (
+                mn in ('LDX', 'LDY', 'LDU') and arg.startswith('#$2') and len(arg) == 6
+                and 0x2000 <= int(arg[2:], 16) < 0x2800
+            )):
+                self.emit('\tst\t_oscar_hud_dirty')
+                self._hud_dirty_marked = True
             # Skip idle_count spin wait in vblank_wait ($EE1A-$EE26 and $EEF0-$EEF5)
             # Note: $3C02 toggle already exits them in 1-2 loops! Leaving intact is even simpler,
             # and for lockstep verification we can sync idle_count cleanly via hook at EE28.
@@ -1428,6 +1472,99 @@ class Transcoder:
                 self.emit('\taddi.w\t#$0200,d1')
                 self.emit('\tmove.w\t(a6,d3.w),(a4,d1.w)')
             self.emit('\trts')
+            return
+        if self.which == 'main' and a == 0xAB73:
+            # Bit-exact fast-path for main hit_enemy_shots ($AB73..$AC02):
+            # Hoists player Y/X/half-height & helper-active check outside the 12-shot loop!
+            self.emit('\tsubq.w\t#1,d5')
+            self.emit('\tmove.b\t$7B(a4),d0')
+            self.emit('\tandi.b\t#$C8,d0')
+            self.emit('\tbne\tm_AC6D')
+            # Precompute player Y (d6.b), player half-height ((a4,d5.w)), player X (d7.b)
+            self.emit('\tmove.b\t$25(a4),d6')
+            self.emit('\tmoveq\t#16,d1')
+            self.emit('\tbtst\t#4,$7B(a4)')
+            self.emit('\tbeq.s\t.hes_st')
+            self.emit('\ttst.b\t$7C(a4)')
+            self.emit('\tbmi.s\t.hes_st')
+            self.emit('\tsubq.b\t#4,d6')
+            self.emit('\tmoveq\t#12,d1')
+            self.emit('.hes_st:')
+            self.emit('\tmove.b\td1,(a4,d5.w)')
+            self.emit('\tmove.b\t$27(a4),d7')
+            # Quick check whether any of the 3 helpers ($009F, $00B8, $00D1) is active & alive
+            self.emit('\tmoveq\t#0,d2')
+            self.emit('\tmove.b\t$009F(a4),d0')
+            self.emit('\tand.b\t#$C0,d0')
+            self.emit('\tcmpi.b\t#$80,d0')
+            self.emit('\tseq\td2')
+            self.emit('\tmove.b\t$00B8(a4),d0')
+            self.emit('\tand.b\t#$C0,d0')
+            self.emit('\tcmpi.b\t#$80,d0')
+            self.emit('\tbne.s\t.hes_h2')
+            self.emit('\tst\td2')
+            self.emit('.hes_h2:')
+            self.emit('\tmove.b\t$00D1(a4),d0')
+            self.emit('\tand.b\t#$C0,d0')
+            self.emit('\tcmpi.b\t#$80,d0')
+            self.emit('\tbne.s\t.hes_go')
+            self.emit('\tst\td2')
+            self.emit('.hes_go:')
+            self.emit('\tmove.w\t#$01AA,d3')
+            self.emit('.hes_lp:')
+            self.emit('\tmove.b\t(a4,d3.w),d0')
+            self.emit('\tandi.b\t#$C0,d0')
+            self.emit('\tcmpi.b\t#$80,d0')
+            self.emit('\tbne.s\t.hes_nx')
+            self.emit('\tmove.b\t8(a4,d3.w),d0')
+            self.emit('\tor.b\t10(a4,d3.w),d0')
+            self.emit('\tbne.s\t.hes_nx')
+            self.emit('\ttst.b\td2')
+            self.emit('\tbeq.s\t.hes_pl')
+            self.emit('\tmove.w\t#$009F,d4')
+            self.emit('.hes_hl:')
+            self.emit('\tmove.b\t(a4,d4.w),d0')
+            self.emit('\tandi.b\t#$C0,d0')
+            self.emit('\tcmpi.b\t#$80,d0')
+            self.emit('\tbne.s\t.hes_hn')
+            self.emit('\tmove.b\t8(a4,d4.w),d0')
+            self.emit('\tsub.b\t9(a4,d3.w),d0')
+            self.emit('\tbcc.s\t.hes_hy')
+            self.emit('\tneg.b\td0')
+            self.emit('.hes_hy:')
+            self.emit('\tcmpi.b\t#$06,d0')
+            self.emit('\tbcc.s\t.hes_hn')
+            self.emit('\tmove.b\t10(a4,d4.w),d0')
+            self.emit('\tsub.b\t11(a4,d3.w),d0')
+            self.emit('\tbcc.s\t.hes_hx')
+            self.emit('\tneg.b\td0')
+            self.emit('.hes_hx:')
+            self.emit('\tcmpi.b\t#$06,d0')
+            self.emit('\tbcs\tm_ABBA')
+            self.emit('.hes_hn:')
+            self.emit('\taddi.w\t#25,d4')
+            self.emit('\tcmpi.w\t#$00EA,d4')
+            self.emit('\tbne.s\t.hes_hl')
+            self.emit('.hes_pl:')
+            self.emit('\tmove.b\td6,d0')
+            self.emit('\tsub.b\t9(a4,d3.w),d0')
+            self.emit('\tbcc.s\t.hes_py')
+            self.emit('\tneg.b\td0')
+            self.emit('.hes_py:')
+            self.emit('\tcmp.b\t(a4,d5.w),d0')
+            self.emit('\tbcc.s\t.hes_nx')
+            self.emit('\tmove.b\td7,d0')
+            self.emit('\tsub.b\t11(a4,d3.w),d0')
+            self.emit('\tbcc.s\t.hes_px')
+            self.emit('\tneg.b\td0')
+            self.emit('.hes_px:')
+            self.emit('\tcmpi.b\t#$08,d0')
+            self.emit('\tbcs\tm_AC04')
+            self.emit('.hes_nx:')
+            self.emit('\taddi.w\t#25,d3')
+            self.emit('\tcmpi.w\t#$02D6,d3')
+            self.emit('\tbne.s\t.hes_lp')
+            self.emit('\tbra\tm_AC6D')
             return
         if self.which == 'main' and a == 0xE83B:
             # Bit-exact fast-path for sprites_sparks ($E83B..$E88C): 20 slots at $05D2, stride 16
@@ -2486,7 +2623,7 @@ class Transcoder:
         for ext in ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
                     '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
                     '_oscar_last_sound', '_oscar_push_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
-                    '_oscar_skip_sprdma', '_oscar_pal_dirty',
+                    '_oscar_skip_sprdma', '_oscar_pal_dirty', '_oscar_hud_dirty',
                     '_oscar_set_bank', '_oscar_sub_both', '_oscar_sub_phase1', '_oscar_sub_phase2',
                     '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
                     f'_oscar_rd_a0_{self.pfx}', '_rd_rom_page'):

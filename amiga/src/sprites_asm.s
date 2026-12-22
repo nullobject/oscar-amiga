@@ -32,6 +32,7 @@ MXC_COORD       macro
         xref    _hud_colours
         xref    _hud_colours_changed
         xref    _oscar_pal_dirty
+        xref    _oscar_hud_dirty
 
         xdef    _sprites_build_live
         xdef    _live_recs
@@ -662,15 +663,26 @@ _hud_sync_reset:
 .rs2:   move.l  d0,(a0)+
         dbra    d1,.rs2
         st      _oscar_pal_dirty
+        st      _oscar_hud_dirty
         rts
 
 ; ------------------------------------------------------------------
 ; void hud_sync_ram(__reg("a0") const uint8_t *ram)
 ; Fast tight cmpm.l + dbne scan of arcade text_ram ($2000) & text pal ($3A00).
+; Skips text_ram scan completely when _oscar_hud_dirty == 0 (~70%+ of frames!).
 ; ------------------------------------------------------------------
 _hud_sync_ram:
+        tst.b   _oscar_hud_dirty
+        bne.s   .hud_run
+        tst.b   _oscar_pal_dirty
+        bne.s   .hud_run
+        rts
+.hud_run:
         movem.l d2-d5/a2-a5,-(sp)
         move.l  a0,a5                   ; a5 = oscar_ram
+        tst.b   _oscar_hud_dirty
+        beq.w   .hud_pal_chk
+        clr.b   _oscar_hud_dirty
 
         ; 1) Strip rows 0 & 1 (cells 0..63 <- ram + $2080, 32 contiguous longs!)
         lea     $2080(a5),a2
@@ -721,6 +733,7 @@ _hud_sync_ram:
         bsr     .sync_span
 
         ; 6) Text palette ($3A00..$3A3F = 32 words = 16 longs): skip completely unless dirty!
+.hud_pal_chk:
         tst.b   _oscar_pal_dirty
         beq.s   .hud_done
         clr.b   _oscar_pal_dirty

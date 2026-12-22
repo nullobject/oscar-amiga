@@ -23,9 +23,13 @@ KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
 OPT_hud = -O2
 
-# Rebuild when DEFS changes (make only sees timestamps otherwise).
+# Rebuild when DEFS or COLOURS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
+	@mkdir -p build
 	@echo '$(DEFS)' | cmp -s - $@ || echo '$(DEFS)' > $@
+build/colours.stamp: FORCE
+	@mkdir -p build
+	@echo '$(COLOURS)' | cmp -s - $@ || echo '$(COLOURS)' > $@
 FORCE:
 
 .DEFAULT_GOAL := all
@@ -35,18 +39,34 @@ FORCE:
 # is stage 1 played by the autopilot (recorded frames 0-1099), then the attract
 # mode's own demo of stage 7 (1100-2999).
 COLOURS ?= 32
+BPP = $(if $(filter 16,$(COLOURS)),4,5)
 PY ?= python3 -I
-assets:
+
+build/config.h build/config.inc &: build/colours.stamp
+	@mkdir -p build
+	@printf '#define NB_BPP %s\n' $(BPP) > build/config.h
+	@printf 'NB_BPP equ %s\n' $(BPP) > build/config.inc
+
+build/hud.font build/hudfont.h build/hudfont.inc &: tools/hudconv.py ../tools/oscar_emu.py ../roms/ed00
+	@mkdir -p build
+	cd .. && $(PY) amiga/tools/hudconv.py roms amiga/build
+
+ASSET_TOOLS = tools/convert_stage.py tools/convert_sprites.py tools/hudconv.py tools/pack_stage.py ../tools/oscar_emu.py
+build/stage1.pak build/stage1.rec &: $(ASSET_TOOLS) ../out/stages/stagepal.pkl ../out/frames/play0.state build/colours.stamp | build/config.h build/hud.font
+	mkdir -p build/stage1
 	rm -rf build/refs build/hudrefs
 	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/stage1 $(COLOURS)
 	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build/stage1 500 0
+	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
+
+build/stage7.pak build/stage7.rec &: $(ASSET_TOOLS) ../out/stages/stagepal.pkl ../out/frames/attract7.state build/colours.stamp | build/stage1.pak
+	mkdir -p build/stage7
 	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/attract7.state 6 amiga/build/stage7 $(COLOURS) 1930 none
 	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/attract7.state 1900 amiga/build/stage7 30 1100 none
-	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
 	$(PY) tools/pack_stage.py build/stage7 build/stage7.pak
+
+assets: $(PACKS) build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
 all: $(EXE) $(PACKS) build/s/startup-sequence
-$(PACKS) build/config.h build/config.inc build/hud.font build/hudfont.h:
-	@echo "$@ is missing: run 'make assets' first (see ../README.md)"; false
 build/s/startup-sequence:
 	mkdir -p build/s
 	echo sys:oscar > $@
@@ -61,7 +81,7 @@ build/%.o: src/%.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs
 build/bobs.o: src/bobs.s build/config.inc build/defs.stamp
 	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) $(if $(findstring NOPRI,$(DEFS)),-DNOPRI=1) -o $@ $<
 
-build/hudcell.o: src/hudcell.s build/hudfont.h
+build/hudcell.o: src/hudcell.s build/hudfont.inc
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
 build/assets.o: src/assets.s build/hud.font
@@ -103,7 +123,8 @@ PLAY_OBJ = build/play_main.o build/live_stage.o build/lzss_asm.o build/sprites_a
            build/bobs.o build/hudcell.o build/assets.o \
            build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o
 
-build/trans/game_main.s build/trans/game_sub.s: ../tools/trans6809.py ../disasm/oscar.sym
+build/trans/game_main.s build/trans/game_sub.s &: ../tools/trans6809.py ../disasm/oscar.sym ../out/cov.pkl
+	mkdir -p build/trans
 	cd .. && $(PY) tools/trans6809.py roms disasm/oscar.sym out/cov.pkl amiga/build/trans
 
 build/trans/game_main.o: build/trans/game_main.s
@@ -113,6 +134,7 @@ build/trans/game_sub.o: build/trans/game_sub.s
 	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
 
 build/trans/game_rt.o: src/game_rt.s
+	mkdir -p build/trans
 	vasmm68k_mot -quiet -nosym -DLIVE_GAME=1 -Fhunk -o $@ $<
 
 build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
@@ -121,13 +143,15 @@ build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
-build/bgm_data.h build/bgm_waves.s: tools/extract_bgm.py ../roms/ed12
+build/bgm_data.h build/bgm_waves.s &: tools/extract_bgm.py ../roms/ed12
+	@mkdir -p build
 	cd .. && $(PY) amiga/tools/extract_bgm.py roms/ed12 amiga/build/bgm_data.h amiga/build/bgm_waves.s
 
 build/bgm_waves.o: build/bgm_waves.s
 	vasmm68k_mot -quiet -nosym -Fhunk -o $@ $<
 
-build/sfx_data.s build/sfx_data.h: tools/render_sfx.py ../roms/ed12
+build/sfx_data.s build/sfx_data.h &: tools/render_sfx.py ../roms/ed12
+	@mkdir -p build
 	cd .. && $(PY) amiga/tools/render_sfx.py roms/ed12 amiga/build/sfx_data.s amiga/build/sfx_data.h
 
 build/sfx_data.o: build/sfx_data.s
@@ -140,9 +164,11 @@ build/overlay.o: src/overlay.c $(wildcard src/*.h) build/config.h build/hudfont.
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/sprites_asm.o: src/sprites_asm.s
+	@mkdir -p build
 	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
 
 build/lzss_asm.o: src/lzss_asm.s
+	@mkdir -p build
 	vasmm68k_mot -quiet -nosym -opt-allbra -Fhunk -o $@ $<
 
 $(PLAY_EXE): $(PLAY_OBJ)
@@ -150,25 +176,27 @@ $(PLAY_EXE): $(PLAY_OBJ)
 
 LIVE_PACKS = build/live1.pak build/live2.pak build/live3.pak build/live4.pak \
              build/live5.pak build/live6.pak build/live7.pak build/live8.pak
+LIVE_ASSET_TOOLS = tools/convert_stage.py tools/build_stage_sprites.py tools/enemy_spec.py \
+                   tools/hudconv.py tools/pack_stage.py ../tools/oscar_emu.py \
+                   ../tools/annotate.py ../tools/dis6809.py
 
-live-assets:
-	@for s in 0 1 2 3 4 5 6 7; do \
-	  n=$$((s + 1)); \
-	  mkdir -p build/live_stage$$n; \
-	  echo "=== Building live$$n.pak (stage $$s) ==="; \
-	  (cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl pkl $$s amiga/build/live_stage$$n $(COLOURS)) || exit 1; \
-	  (cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl pkl $$s amiga/build/live_stage$$n) || exit 1; \
-	  $(PY) tools/pack_stage.py build/live_stage$$n build/live$$n.pak || exit 1; \
-	done
+build/live%.pak: $(LIVE_ASSET_TOOLS) ../out/stages/stagepal.pkl build/colours.stamp | build/config.h build/hud.font
+	mkdir -p build/live_stage$*
+	@echo "=== Building live$*.pak (stage $$(($* - 1))) ==="
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl pkl $$(($* - 1)) amiga/build/live_stage$* $(COLOURS)
+	cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl pkl $$(($* - 1)) amiga/build/live_stage$*
+	$(PY) tools/pack_stage.py build/live_stage$* $@
+
+build/live-verify.stamp: $(LIVE_PACKS) tools/verify_live_sprites.py tools/enemy_spec.py tools/build_stage_sprites.py ../tools/oscar_emu.py
+	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
+	@touch $@
+
+live-assets: build/live-verify.stamp build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
+
+verify-sprites: $(LIVE_PACKS)
 	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
 
-verify-sprites:
-	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
-
-$(LIVE_PACKS):
-	@echo "$@ is missing: run 'make live-assets' first"; false
-
-play: $(PLAY_EXE) $(LIVE_PACKS)
+play: $(PLAY_EXE) $(LIVE_PACKS) build/live-verify.stamp
 
 PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
 run-play: play
@@ -199,6 +227,6 @@ run-adf-play: adf-play
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(PLAY_ADF1) --floppy_drive_1=$(PLAY_ADF2) --floppy_drive_speed=100 --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
 
 clean:
-	rm -f build/*.o $(EXE) $(PLAY_EXE) $(ADF) $(PLAY_ADF1) $(PLAY_ADF2)
+	rm -rf build
 
-.PHONY: all run clean assets adf run-adf play run-play live-assets adf-play run-adf-play
+.PHONY: all run clean assets adf run-adf play run-play live-assets verify-sprites adf-play run-adf-play

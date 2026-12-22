@@ -34,6 +34,16 @@ def cell_of(r, c):
     else: return None
     return r * COLS + c
 
+def _write_if_changed(path, data):
+    mode = 'rb' if isinstance(data, (bytes, bytearray)) else 'r'
+    if os.path.exists(path):
+        with open(path, mode) as f:
+            if f.read() == data:
+                return
+    with open(path, 'wb' if mode == 'rb' else 'w') as f:
+        f.write(data)
+
+
 class HudRecorder:
     def __init__(self, m, dac):
         self.m, self.dac = m, dac
@@ -81,7 +91,7 @@ class HudRecorder:
                     font.append(sum(((int(t[y, x]) >> p) & 1) << (7 - x) for x in range(8)))
             for y in range(8):
                 font.append(sum((1 if t[y, x] else 0) << (7 - x) for x in range(8)))
-        open(os.path.join(shared, 'hud.font'), 'wb').write(font)
+        _write_if_changed(os.path.join(shared, 'hud.font'), bytes(font))
         play = bytearray()
         pc, pp = np.zeros(COLS * ROWS, np.uint16), np.zeros(32, np.uint16)
         most = 0
@@ -93,8 +103,8 @@ class HudRecorder:
             for i in dp: play += struct.pack('>HH', int(i), int(cols[i]))
             pc, pp = cells, cols
         open(os.path.join(outdir, 'hudplay.bin'), 'wb').write(play)
-        open(os.path.join(shared, 'hudfont.h'), 'w').write('#define HUD_CHARS %d\n' % self.nchars)
-        open(os.path.join(shared, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % self.nchars)
+        _write_if_changed(os.path.join(shared, 'hudfont.h'), '#define HUD_CHARS %d\n' % self.nchars)
+        _write_if_changed(os.path.join(shared, 'hudfont.inc'), 'HUD_CHARS equ %d\n' % self.nchars)
         os.makedirs(os.path.join(shared, 'hudrefs'), exist_ok=True)
         for n in range(1, len(self.states), 2):
             Image.fromarray(self.render(n)).save(os.path.join(shared, 'hudrefs', 'f%04d.png' % (first + n)))
@@ -104,3 +114,32 @@ class HudRecorder:
               'at most %d cells change in a frame, replay %d bytes' % (self.nchars, len(font), used, ncol, most, len(play)))
         if self.off_strip:
             print('HUD: WARNING: %d visible text cells fell outside the strip' % self.off_strip)
+
+
+def write_font(romdir, shared):
+    """Extract only hud.font, hudfont.h and hudfont.inc directly from the arcade ROMs."""
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, os.path.join(here, '..', '..', 'tools'))
+    from oscar_emu import Oscar, W_RGB
+    m = Oscar(romdir)
+    dac = lambda v: W_RGB[0] * (v & 1) + W_RGB[1] * ((v >> 1) & 1) + W_RGB[2] * ((v >> 2) & 1) + W_RGB[3] * ((v >> 3) & 1)
+    hud = HudRecorder(m, dac)
+    font = bytearray()
+    for t in hud.chars:
+        for y in range(8):
+            for p in range(3):
+                font.append(sum(((int(t[y, x]) >> p) & 1) << (7 - x) for x in range(8)))
+        for y in range(8):
+            font.append(sum((1 if t[y, x] else 0) << (7 - x) for x in range(8)))
+    os.makedirs(shared, exist_ok=True)
+    open(os.path.join(shared, 'hud.font'), 'wb').write(font)
+    open(os.path.join(shared, 'hudfont.h'), 'w').write('#define HUD_CHARS %d\n' % hud.nchars)
+    open(os.path.join(shared, 'hudfont.inc'), 'w').write('HUD_CHARS equ %d\n' % hud.nchars)
+
+
+if __name__ == '__main__':
+    import sys
+    if len(sys.argv) != 3:
+        sys.exit('usage: hudconv.py <romdir> <outdir>')
+    write_font(sys.argv[1], sys.argv[2])

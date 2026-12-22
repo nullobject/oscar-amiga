@@ -144,8 +144,11 @@ if live:
     head += struct.pack('>2I', len(c_any) if use_any else 0, len(c_chip) if use_chip else 0)
     open(out, 'wb').write(head + pay_any + pay_chip)
     build = os.path.dirname(os.path.abspath(out))
-    open(os.path.join(build, 'config.h'), 'w').write('#define NB_BPP %d\n' % st['bpp'])
-    open(os.path.join(build, 'config.inc'), 'w').write('NB_BPP equ %d\n' % st['bpp'])
+    for fn, txt in (('config.h', '#define NB_BPP %d\n' % st['bpp']),
+                    ('config.inc', 'NB_BPP equ %d\n' % st['bpp'])):
+        p = os.path.join(build, fn)
+        if not os.path.exists(p) or open(p).read() != txt:
+            open(p, 'w').write(txt)
     print('%s (live v4 lzss): stage %d, %dx%d tiles, %d bobs, %d bytes on disk (%d raw, %d chip)' %
           (out, number, st['w'], st['h'], sp['bobs'], len(head) + len(pay_any) + len(pay_chip),
            len(raw_any) + len(raw_chip), len(raw_chip)))
@@ -166,8 +169,11 @@ else:
     rout = out[:-4] + '.rec'
     open(rout, 'wb').write(rhead + b''.join(rec))
     build = os.path.dirname(os.path.abspath(out))
-    open(os.path.join(build, 'config.h'), 'w').write('#define NB_BPP %d\n' % st['bpp'])
-    open(os.path.join(build, 'config.inc'), 'w').write('NB_BPP equ %d\n' % st['bpp'])
+    for fn, txt in (('config.h', '#define NB_BPP %d\n' % st['bpp']),
+                    ('config.inc', 'NB_BPP equ %d\n' % st['bpp'])):
+        p = os.path.join(build, fn)
+        if not os.path.exists(p) or open(p).read() != txt:
+            open(p, 'w').write(txt)
     print('%s: stage %d, %dx%d tiles, %d bytes (%d of them graphics, for chip RAM)' %
           (out, number, st['w'], st['h'], len(head) + sum(map(len, parts)), sum(len(p) for p in parts[len(ANY):])))
     print('%s: recorded frames %d-%d, %d bytes' % (rout, rp['first'], rp['first'] + rp['frames'] - 1, len(rhead) + sum(map(len, rec))))

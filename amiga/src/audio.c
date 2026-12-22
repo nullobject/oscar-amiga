@@ -1,14 +1,14 @@
 /* 4-channel Amiga Paula arcade SFX + roms/ed12 BGM engine (zero-copy Chip RAM, interrupt-free).
  *
  * Channel layout:
- *   AUD0 (L): BGM Bass (32B gritty FM wave)       -- 4th SFX fallback (prio >= 8 only)
- *   AUD1 (R): BGM Arp/Harmony (16B 25% pulse)     -- 2nd SFX channel (prio >= 2, dynamic handback)
- *   AUD2 (R): BGM Lead Melody (16B brassy FM)     -- 3rd SFX channel (prio >= 6 only, dynamic handback)
+ *   AUD0 (L): BGM Bass (YM3526 OPL 2-stage wave)  -- 4th SFX fallback (prio >= 8 only)
+ *   AUD1 (R): BGM Arp/Harmony (YM3526 OPL wave)   -- 2nd SFX channel (prio >= 2, dynamic handback)
+ *   AUD2 (R): BGM Lead Melody (YM3526 OPL wave)   -- 3rd SFX channel (prio >= 6 only, dynamic handback)
  *   AUD3 (L): Dedicated Primary SFX Channel       -- any SFX (never touches BGM)
  *
- * SFX PCM samples are rendered at build time directly from Psycho-Nics Oscar's 6502 sound ROM
- * (roms/ed12) by emulating the DECO 222 6502 CPU and YM2203 (OPN 4-op FM + 3-ch SSG) chip into
- * a linked `section sfx,data_c` Chip RAM hunk (amiga/build/sfx_data.s + sfx_data.h).
+ * SFX PCM samples (YM2203) and BGM per-patch 2-stage Attack/Sustain wavetables (YM3526 OPL)
+ * are rendered at build time directly from Psycho-Nics Oscar's 6502 sound ROM (roms/ed12)
+ * into a linked `section sfx,data_c` Chip RAM hunk (sfx_data.s + bgm_waves.s).
  */
 #include "audio.h"
 
@@ -44,6 +44,8 @@ struct BgmVoice {
   int16_t rem;
   uint8_t note;
   uint8_t age;
+  uint8_t patch;
+  uint8_t stage;
   uint8_t done;
   uint8_t dirty;
 };
@@ -52,12 +54,6 @@ static int8_t bgm_cur = -1;
 static uint16_t bgm_acc;
 static struct BgmVoice bgm_v[3];
 
-static const uint16_t bgm_wave_ofs[3] = {
-  SFX_WAVE_BASS_OFS, SFX_WAVE_ARP_OFS, SFX_WAVE_LEAD_OFS
-};
-static const uint16_t bgm_wave_words[3] = {
-  SFX_WAVE_BASS_LEN >> 1, SFX_WAVE_ARP_LEN >> 1, SFX_WAVE_LEAD_LEN >> 1
-};
 static const uint8_t bgm_vol_hi[3] = { 18, 11, 18 };
 static const uint8_t bgm_vol_lo[3] = { 12,  6, 12 };
 
@@ -99,6 +95,8 @@ static void bgm_start_cmd(uint8_t cmd) {
     bgm_v[v].rem = 0;
     bgm_v[v].note = 0;
     bgm_v[v].age = 0;
+    bgm_v[v].patch = 0;
+    bgm_v[v].stage = 0;
     bgm_v[v].done = 0;
     bgm_v[v].dirty = 1;
   }
@@ -129,6 +127,11 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
       bv->lp_sp = 0;
       continue;
     }
+    if (op == 0xFB) {
+      uint8_t pid = bgm_blob[bv->base + bv->pos++];
+      if (pid < BGM_PATCH_COUNT) bv->patch = pid;
+      continue;
+    }
     if (op == 0xFC) {
       uint8_t cnt = bgm_blob[bv->base + bv->pos++];
       if (bv->lp_sp < 4) {
@@ -152,6 +155,7 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
     uint8_t dur = bgm_blob[bv->base + bv->pos++];
     bv->note = op;
     bv->age = 0;
+    bv->stage = 0;
     bv->rem = (int16_t)(bv->rem + dur);
     bv->dirty = 1;
   }
@@ -170,18 +174,33 @@ static void bgm_apply_hw(void) {
       }
       continue;
     }
-    uint8_t vol = (bv->age < 3) ? bgm_vol_hi[v] : bgm_vol_lo[v];
+    const struct BgmPatch *bp = &bgm_patches[bv->patch];
+    uint8_t want_stage = (bv->age < bp->atk_pics) ? 0 : 1;
+    uint8_t vol = (want_stage == 0)
+                      ? bgm_vol_hi[v]
+                      : (uint8_t)(((uint16_t)bgm_vol_lo[v] * bp->sus_vol) >> 6);
+    if (vol > 24) vol = 24;
     if (bv->dirty) {
       uint16_t per = bgm_per16[bv->note];
-      if (v == 0) per >>= 1;
+      if (bp->per_shift) per >>= 1;
       if (per < 124) per = 124;
-      custom.aud[v].ac_ptr = (UWORD *)(sfx_chip_data + bgm_wave_ofs[v]);
-      custom.aud[v].ac_len = (UWORD)bgm_wave_words[v];
+      uint16_t wofs = (want_stage == 0) ? bp->atk_ofs : bp->sus_ofs;
+      custom.aud[v].ac_ptr = (UWORD *)(bgm_wave_data + wofs);
+      custom.aud[v].ac_len = (UWORD)bp->len_words;
       custom.aud[v].ac_per = (UWORD)per;
       custom.aud[v].ac_vol = (UWORD)vol;
       custom.dmacon = (UWORD)(DMAF_SETCLR | (1U << v));
+      bv->stage = want_stage;
       bv->dirty = 0;
     } else {
+      if (want_stage != bv->stage) {
+        if (bp->sus_ofs != bp->atk_ofs) {
+          /* Seamless double-buffered Paula morph at end of current Attack cycle */
+          custom.aud[v].ac_ptr = (UWORD *)(bgm_wave_data + bp->sus_ofs);
+          custom.aud[v].ac_len = (UWORD)bp->len_words;
+        }
+        bv->stage = want_stage;
+      }
       custom.aud[v].ac_vol = (UWORD)vol;
     }
   }

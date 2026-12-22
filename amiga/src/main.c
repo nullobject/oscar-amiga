@@ -67,15 +67,8 @@ void wait_line(uint16_t pos) {
 static uint32_t clock_lines;
 static uint16_t clock_last;
 uint32_t clock_tick(void) {
-  // The line is in two registers, read one after the other, and a read as the
-  // frame wraps can pair the old ninth bit with the new low byte (line 256 for
-  // line 0): take a line that two reads in a row agree on.
-  uint16_t line = BEAM_LINE();
-  for (;;) {
-    uint16_t again = BEAM_LINE();
-    if (again == line) break;
-    line = again;
-  }
+  uint16_t line;
+  READ_BEAM_LINE_SAFE(line);
   int16_t d = (int16_t)(line - clock_last);
   if (d < 0) d = (int16_t)(d + FRAME_LINES);
   clock_last = line;
@@ -313,7 +306,8 @@ int main(void) {
   custom.dmacon = DMAF_RASTER | DMAF_SPRITE;
   custom.cop1lc = (uint32_t)copper_list();
   custom.dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_COPPER | DMAF_BLITTER | BLITHOG_BIT;
-  clock_last = BEAM_LINE();
+  custom.bltafwm = 0xFFFF;
+  READ_BEAM_LINE_SAFE(clock_last);
 
   // frame: the recorded frame the picture being drawn shows. Two recorded
   // frames go by per picture, so it is the second of each pair.
@@ -356,7 +350,7 @@ int main(void) {
       wait_line(SYNC_LINE);
       now = clock_tick();
       if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
-      wait_line(SYNC_LINE + 1); // a frame too early: leave this line, and come back to it
+      while (BEAM_LINE() == SYNC_LINE) continue; // a frame too early: leave this line, and come back to it
       clock_tick();
     }
     scene_flip();

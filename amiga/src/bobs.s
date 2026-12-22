@@ -176,9 +176,7 @@ _bobs_draw:
         move.l  V_BD_BASE(a4),a6
         subq.w  #1,d0
         bmi     .done
-        move.w  d0,-(sp)                ; bobs left - 1
-        BLITWAIT
-        move.w  #$ffff,BLTAFWM(a5)
+        move.w  d0,-(sp)                ; bobs left - 1 (BLTAFWM is always $ffff)
 
 .bob:   move.w  (a0)+,d0                ; world x
         move.w  (a0)+,d1                ; world y
@@ -807,16 +805,14 @@ _bob_hflip_into:
         cmp.w   #1,d2
         bne.s   .w2_img
 
-        ; --- w = 1 (16px wide) ---
-.w1_img:
-        move.w  (a4)+,d0
+        ; --- w = 1 (16px wide): byte-direct bit reversal (zero shifts!) ---
+        moveq   #0,d0
         moveq   #0,d1
-        move.b  d0,d1
-        move.b  (a3,d1.w),d1
-        lsl.w   #8,d1
-        lsr.w   #8,d0
-        move.b  (a3,d0.w),d1
-        move.w  d1,(a2)+
+.w1_img:
+        move.b  (a4)+,d0                ; src hi byte -> dst lo byte
+        move.b  (a4)+,d1                ; src lo byte -> dst hi byte
+        move.b  (a3,d1.w),(a2)+
+        move.b  (a3,d0.w),(a2)+
         dbra    d6,.w1_img
 
         move.l  BI_MSK(a0),a4
@@ -824,68 +820,60 @@ _bob_hflip_into:
         move.w  d5,d6
         subq.w  #1,d6
 .w1_msk:
-        move.w  (a4),d0
+        move.b  (a4),d0                 ; src hi -> dst lo
+        move.b  1(a4),d1                ; src lo -> dst hi
         adda.w  d4,a4
-        moveq   #0,d1
-        move.b  d0,d1
-        move.b  (a3,d1.w),d1
-        lsl.w   #8,d1
-        lsr.w   #8,d0
-        move.b  (a3,d0.w),d1
-        or.w    d1,d7
-        move.w  d1,(a2)+
-        move.w  d1,(a2)+
-        move.w  d1,(a2)+
-        move.w  d1,(a2)+
+        move.b  (a3,d1.w),d2
+        lsl.w   #8,d2
+        move.b  (a3,d0.w),d2
+        or.w    d2,d7
+        move.w  d2,(a2)+
+        move.w  d2,(a2)+
+        move.w  d2,(a2)+
+        move.w  d2,(a2)+
         if      NB_BPP=5
-        move.w  d1,(a2)+
+        move.w  d2,(a2)+
         endc
         dbra    d6,.w1_msk
         bra.s   .calc_slack
 
-        ; --- w = 2 (32px wide) ---
+        ; --- w = 2 (32px wide): byte-direct bit reversal (zero shifts!) ---
 .w2_img:
-        move.w  (a4)+,d0                ; left word -> flipped right word
+        moveq   #0,d0
         moveq   #0,d1
-        move.b  d0,d1
-        move.b  (a3,d1.w),d1
-        lsl.w   #8,d1
-        lsr.w   #8,d0
-        move.b  (a3,d0.w),d1
-        move.w  (a4)+,d0                ; right word -> flipped left word
         moveq   #0,d2
-        move.b  d0,d2
-        move.b  (a3,d2.w),d2
-        lsl.w   #8,d2
-        lsr.w   #8,d0
-        move.b  (a3,d0.w),d2
-        move.w  d2,(a2)+
-        move.w  d1,(a2)+
-        dbra    d6,.w2_img
+        moveq   #0,d3
+.w2_ilp:
+        move.b  (a4)+,d0                ; b0 -> out[3]
+        move.b  (a4)+,d1                ; b1 -> out[2]
+        move.b  (a4)+,d2                ; b2 -> out[1]
+        move.b  (a4)+,d3                ; b3 -> out[0]
+        move.b  (a3,d3.w),(a2)+
+        move.b  (a3,d2.w),(a2)+
+        move.b  (a3,d1.w),(a2)+
+        move.b  (a3,d0.w),(a2)+
+        dbra    d6,.w2_ilp
 
         move.l  BI_MSK(a0),a4
         moveq   #0,d7
         move.w  d5,d6
         subq.w  #1,d6
-.w2_msk:
-        move.w  (a4),d0                 ; left mask -> flipped right mask
+        moveq   #0,d0
         moveq   #0,d1
-        move.b  d0,d1
-        move.b  (a3,d1.w),d1
-        lsl.w   #8,d1
-        lsr.w   #8,d0
-        move.b  (a3,d0.w),d1
-        move.w  2(a4),d0                ; right mask -> flipped left mask
-        adda.w  d4,a4
-        moveq   #0,d2
-        move.b  d0,d2
-        move.b  (a3,d2.w),d2
+.w2_msk:
+        move.b  2(a4),d0                ; right word hi -> left word lo
+        move.b  3(a4),d1                ; right word lo -> left word hi
+        move.b  (a3,d1.w),d2
         lsl.w   #8,d2
-        lsr.w   #8,d0
         move.b  (a3,d0.w),d2
-        or.w    d1,d7
-        swap    d2
-        move.w  d1,d2                   ; d2.l = (rev(m1) << 16) | rev(m0)
+        swap    d2                      ; d2 high word = rev(right mask)
+        move.b  (a4),d0                 ; left word hi -> right word lo
+        move.b  1(a4),d1                ; left word lo -> right word hi
+        adda.w  d4,a4
+        move.b  (a3,d1.w),d2
+        lsl.w   #8,d2
+        move.b  (a3,d0.w),d2            ; d2 low word = rev(left mask)
+        or.w    d2,d7
         move.l  d2,(a2)+
         move.l  d2,(a2)+
         move.l  d2,(a2)+

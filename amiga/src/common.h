@@ -21,4 +21,19 @@ uint32_t clock_tick(void);
 
 #define BEAM_LINE() ((uint16_t)(((*(volatile const uint32_t *)0xdff004) >> 8) & 0x1ff))
 
+/** Inline-safe atomic beam-line read: guards against the 68000's two 16-bit bus
+ *  cycles reading VPOSR (bit 8) and VHPOSR (bits 7..0) across line 255->256.
+ *  Implemented as a macro because vbcc does not inline `static inline` functions,
+ *  and a subroutine call plus two 32-bit shifts exceeds 1 scanline (63.5 us)
+ *  under 5-bitplane DMA. */
+#define READ_BEAM_LINE_SAFE(out_var) \
+  do { \
+    uint16_t _bl = BEAM_LINE(); \
+    for (;;) { \
+      uint16_t _bl2 = BEAM_LINE(); \
+      if (_bl2 == _bl) { (out_var) = _bl; break; } \
+      _bl = _bl2; \
+    } \
+  } while (0)
+
 #endif

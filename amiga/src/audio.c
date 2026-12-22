@@ -54,8 +54,8 @@ static int8_t bgm_cur = -1;
 static uint16_t bgm_acc;
 static struct BgmVoice bgm_v[3];
 
-static const uint8_t bgm_vol_hi[3] = { 18, 11, 18 };
-static const uint8_t bgm_vol_lo[3] = { 12,  6, 12 };
+static const uint8_t bgm_vol_hi[3] = { 32, 22, 34 };
+static const uint8_t bgm_vol_lo[3] = { 24, 15, 26 };
 
 static void bgm_silence_hw(void) {
   for (uint8_t v = 0; v < 3; v++) {
@@ -179,7 +179,7 @@ static void bgm_apply_hw(void) {
     uint8_t vol = (want_stage == 0)
                       ? bgm_vol_hi[v]
                       : (uint8_t)(((uint16_t)bgm_vol_lo[v] * bp->sus_vol) >> 6);
-    if (vol > 24) vol = 24;
+    if (vol > 40) vol = 40;
     if (bv->dirty) {
       uint16_t per = bgm_per16[bv->note];
       if (bp->per_shift) per >>= 1;

@@ -145,7 +145,7 @@ if live:
     pay_any, use_any = compress_inplace(raw_any)
     pay_chip, use_chip = compress_inplace(raw_chip)
     c_any, c_chip = pay_any, pay_chip
-    head = b'OSCR' + struct.pack('>8H', 4, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], sp['bobs'], number)
+    head = b'OSCR' + struct.pack('>8H', 5, st['bpp'], st['w'], st['h'], st['tiles'], st['fronts'], sp['bobs'], number)
     head += struct.pack('>10I', *[len(p) for p in parts])
     head += struct.pack('>2I', len(c_any) if use_any else 0, len(c_chip) if use_chip else 0)
     open(out, 'wb').write(head + pay_any + pay_chip)
@@ -155,7 +155,7 @@ if live:
         p = os.path.join(build, fn)
         if not os.path.exists(p) or open(p).read() != txt:
             open(p, 'w').write(txt)
-    print('%s (live v4 lzss): stage %d, %dx%d tiles, %d bobs, %d bytes on disk (%d raw, %d chip)' %
+    print('%s (live v5 lzss): stage %d, %dx%d tiles, %d bobs, %d bytes on disk (%d raw, %d chip)' %
           (out, number, st['w'], st['h'], sp['bobs'], len(head) + len(pay_any) + len(pay_chip),
            len(raw_any) + len(raw_chip), len(raw_chip)))
 else:

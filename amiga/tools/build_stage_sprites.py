@@ -197,11 +197,16 @@ def main():
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
         if pat == 3:
-            # Capture PCU helper dying/spawning animation (B385: 0x5E..0x63) & helper shot explosions (0xB4..0xC2)
+            # Capture PCU helper dying/spawning animation (B385: 0x5E..0x63) & vertical missile (0x3F UP/DOWN)
             for cd in range(0x5E, 0x64):
                 if m.sprites[cd].any():
                     cells.add((cd, 0, 0, 0)); counts[('c', (cd, 0, 0, 0))] += 10
                     codes_by_col.add((cd, 0))
+            if m.sprites[0x3F].any():
+                # 0x3F = vertical ground-crawling missile: dir=3 -> fy=0 (UP), dir=4 -> fy=1 (DOWN)
+                for fy_m in (0, 1):
+                    cells.add((0x3F, 0, 0, fy_m)); counts[('c', (0x3F, 0, 0, fy_m))] += 10
+                codes_by_col.add((0x3F, 0))
             m.ram[0x9F] |= 0x40
             m.ram[0x162] |= 0x40
             for i in range(40):
@@ -309,13 +314,28 @@ def main():
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
-    # 4. Player death animation
+    # 4. Player death animation + post-hit damage/recoil poses (0x4C6..0x4CC standing/crouching L/R, armored L/R)
     m.restore(blob); m.dsw1 = 0xBF
     m.ram[0x7B] |= 0x80
     for i in range(90):
         m.in0 = 0xFF
         m.run_frame()
         collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+    for armor, crouch, face_l in [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (4, 0, 1)]:
+        m.restore(play0_blob); m.dsw1 = 0xFF
+        m.ram[0x15] = 0x80
+        for k in range(16): m.ram[0x02D6 + 30 * k] = 0
+        m.ram[0x6A] = 0xFF
+        if armor: m.ram[0x96] = 4; m.ram[0x97] = 2
+        if face_l:
+            for _ in range(4): m.in0 = 0xFF ^ 0x04; m.run_frame()
+        # Trigger post-hit recoil & invulnerability directly (no enemy sprite needed)
+        m.ram[0x7B] |= 0x08
+        m.ram[0x43] = 32
+        for i in range(12):
+            m.in0 = 0xFF ^ (0x02 if crouch else 0)
+            m.run_frame()
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 4b. Stage end boss arena warp (triggers spawn_stage_special_tab with flags=0x81)
     BOSS_ARENA = {
@@ -445,10 +465,18 @@ def main():
         c_alias_set = (boss_dir10_c if alias_boss_dir10 else set()) | (enemy_dir10_c if alias_enemy_dir10 else set())
         t_alias_set = (boss_dir10_t if alias_boss_dir10 else set()) | (enemy_dir10_t if alias_enemy_dir10 else set())
         w_alias_set = (boss_dir10_w if alias_boss_dir10 else set()) | (enemy_dir10_w if alias_enemy_dir10 else set())
+        if alias_enemy_dir10:
+            # Also allow aliasing enemy fx=1 sprites seen during pat 0 if still over 1 MB Chip budget
+            # (never touches player 0x00..0xFF, weapons/PCU 0x1B0..0x1BF / 0x240..0x27F, or player armor/hurt 0x4B0..0x59F)
+            def is_pure_enemy(cd):
+                return (0x100 <= cd < 0x1B0) or (0x1C0 <= cd < 0x240) or (0x280 <= cd < 0x4B0) or (cd >= 0x5A0)
+            c_alias_set |= {it for it in cells if it[2] == 1 and is_pure_enemy(it[0])}
+            t_alias_set |= {it for it in tall_cells if it[2] == 1 and is_pure_enemy(it[0])}
+            w_alias_set |= {it for it in wide_cells if it[3] == 1 and is_pure_enemy(it[0])}
 
         c_res = {}
         for cd, col, fx, fy in sorted(cells, key=lambda it: (it[3], it in c_alias_set, it)):
-            if alias_fy1 and fy == 1 and (cd, fx, 0) in c_res:
+            if alias_fy1 and fy == 1 and cd != 0x3F and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue

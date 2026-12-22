@@ -519,9 +519,20 @@ int main(void) {
     step_game_tick(tick++, 1);
     uint16_t lg1 = (uint16_t)(clock_tick() - tl0);
 
-    /* Tick 2 (runs right before drawing so sprites & camera are fresh; reads $3000 directly) */
+    /* Tick 2 (runs right before drawing so sprites & camera are fresh; reads $3000 directly).
+     * Arcade post-hit invulnerability blink tests bit 0 of ram[0x43] (30 Hz at 60 fps), which
+     * stays stuck even/odd when stepping 2 ticks per 25 fps picture; map bit 0 to (pictures & 1)
+     * during Tick 2 so Oscar blinks cleanly at 12.5 Hz while preserving the exact countdown. */
     uint32_t tl1 = clock_tick();
+    uint8_t inv_orig = 0;
+    if ((oscar_ram[0x7B] & 0x08) && oscar_ram[0x43] >= 2 && oscar_ram[0x43] < 0x1C) {
+      inv_orig = oscar_ram[0x43];
+      oscar_ram[0x43] = (uint8_t)((inv_orig & ~1U) | (pictures & 1U));
+    }
     step_game_tick(tick++, 0);
+    if (inv_orig && (oscar_ram[0x7B] & 0x08) && oscar_ram[0x43] < 0x1C) {
+      oscar_ram[0x43] = (uint8_t)(inv_orig - 1);
+    }
     uint16_t lg2 = (uint16_t)(clock_tick() - tl1);
     uint16_t logic_lines = (uint16_t)(lg1 + lg2);
 

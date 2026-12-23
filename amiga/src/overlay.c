@@ -161,8 +161,12 @@ bool overlay_load_title(void) {
 
   if (ok) {
     uint8_t *row_dst = scene_overlay_begin();
-    const uint16_t *src = (const uint16_t *)buf;
-    for (uint16_t y = 0; y < SCREEN_HEIGHT; y++, row_dst += SCENE_LINE_BYTES) {
+    /* Title art has 25 blank sky lines at top and copyright ending at y=231;
+     * when split HUD crops the playfield to 220 lines, skip 16 top lines so
+     * both the logo and copyright sit cleanly centered in the window. */
+    uint16_t skip_top = (PLAYFIELD_VISIBLE < SCREEN_HEIGHT) ? 16 : 0;
+    const uint16_t *src = (const uint16_t *)(buf + (uint32_t)skip_top * NB_BPP * 32);
+    for (uint16_t y = 0; y < PLAYFIELD_VISIBLE; y++, row_dst += SCENE_LINE_BYTES) {
       uint8_t *pl = row_dst;
       for (uint8_t p = 0; p < NB_BPP; p++, pl += BUF_STRIDE) {
         uint16_t *d = (uint16_t *)pl;

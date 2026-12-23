@@ -1,12 +1,14 @@
 /* Oscar OCS prototype: builds the copper list (see copper.h). */
 #include "copper.h"
 
+#include <stddef.h>
+
 #include "hud.h"
 #include "scene.h"
 
-#define COP_WORDS 256
+#define COP_WORDS 320
 static __chip uint16_t list[COP_WORDS];
-uint16_t *cop_playfield, *cop_hud;
+uint16_t *cop_playfield, *cop_hud, *cop_hud_bot;
 
 static uint16_t *c;
 static bool past_255; // the copper has already waited beyond line 255
@@ -53,16 +55,31 @@ void copper_init(void) {
   move(0x104, 0);
   const uint16_t playfield_modulo = SCENE_LINE_BYTES - FETCH_BYTES; // interleaved line minus the fetch
   const uint16_t playfield_con0 = (NB_BPP << 12) | 0x0200;
+  cop_hud = NULL;
+  cop_hud_bot = NULL;
 #if defined(NOHUD)
   cop_playfield = region(playfield_modulo);
   move(0x100, playfield_con0);
 #else
   const uint16_t hud_modulo = HUD_LINE_BYTES - FETCH_BYTES;
   const uint16_t hud_con0 = (HUD_BPP << 12) | 0x0200;
-#if defined(HUD_BOTTOM)
+#if defined(HUD_SPLIT)
+  cop_hud = region(hud_modulo);
+  move(0x100, hud_con0);
+  wait(HUD_TOP + HUD_TOP_LINES);
+  move(0x100, 0x0200); // no planes: the fetch of this line has not started yet
+  cop_playfield = region(playfield_modulo);
+  wait(PLAYFIELD_TOP);
+  move(0x100, playfield_con0);
+  wait(PLAYFIELD_TOP + PLAYFIELD_VISIBLE);
+  move(0x100, 0x0200);
+  cop_hud_bot = region(hud_modulo);
+  wait(HUD_BOT_TOP);
+  move(0x100, hud_con0);
+#elif defined(HUD_BOTTOM)
   cop_playfield = region(playfield_modulo);
   move(0x100, playfield_con0);
-  wait(PLAYFIELD_TOP + SCREEN_HEIGHT);
+  wait(PLAYFIELD_TOP + PLAYFIELD_VISIBLE);
   move(0x100, 0x0200); // no planes: the fetch of this line has not started yet
   cop_hud = region(hud_modulo);
   wait(HUD_TOP);

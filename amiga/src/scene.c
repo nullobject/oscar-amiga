@@ -540,7 +540,7 @@ bool scene_stage(const struct Stage *s) {
 void scene_begin(int16_t cam_x, int16_t cam_y) {
   struct Buf *b = &bufs[back];
   view_col = (int16_t)(((cam_x + 15) >> 4) - 1); // the fetch starts one word early
-  view_line = ring ? (int16_t)(cam_y & (RING_LINES - 1)) : cam_y;
+  view_line = (int16_t)((ring ? (int16_t)(cam_y & (RING_LINES - 1)) : cam_y) + PLAYFIELD_CROP_TOP);
   view_fine = (uint16_t)((16 - (cam_x & 15)) & 15);
   int16_t lo = (int16_t)(view_col - DRAW_LEFT);
   int16_t r0 = (int16_t)(cam_y >> 4);

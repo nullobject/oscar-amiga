@@ -64,6 +64,7 @@ void disk_end(void) {
 #endif
   custom.dmacon = DMAF_SPRITE;             // (the system may have turned the sprites back on,
   custom.cop1lc = (uint32_t)copper_list(); // and its vertical blank put its own list back)
+  custom.bltafwm = 0xFFFF;                 // restore invariant after Kickstart trackdisk blits
 }
 
 void stage_unload(struct Stage *stage) {

@@ -73,7 +73,7 @@ extern struct Custom custom;
 #define NO_ROWS (-1000)
 
 // --- shared with bobs.s (layouts are repeated there) --------------------------
-#define MAX_DRAWN 64
+#define MAX_DRAWN 128
 struct Rect {          // an area to erase: one bob's, or several bobs' bounding box
   int16_t y, h;        // buffer lines
   int16_t word, words; // window words
@@ -463,7 +463,7 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
 void scene_bobs(const uint16_t *records, uint16_t count) {
   uint32_t t = clock_tick();
   if (flip_pool && flip_slot && count > 0) {
-    /* Resolve any H-flip bob IDs (bit 14 set) via the on-demand 20 KB Chip-RAM cache
+    /* Resolve any H-flip bob IDs (bit 14 set) via the on-demand 16 KB Chip-RAM cache
      * BEFORE starting bobs_draw. Pass 1 populates cache misses (flushing once if full,
      * while rw[] still holds original src_ids); Pass 2 rewrites rw[] in place. */
     uint16_t *rw = (uint16_t *)records;
@@ -478,7 +478,8 @@ void scene_bobs(const uint16_t *records, uint16_t count) {
       const struct BobInfo *sbi = &bob_info[src_id];
       uint32_t need = (uint32_t)sbi->h * sbi->row_bytes * 2U;
       if (flip_used_slots >= FLIP_SLOTS || flip_pool_ofs + need > FLIP_POOL_BYTES) {
-        if (flushed) continue; /* >20KB distinct new flips in one frame: fall back to unflipped */
+        if (flushed) continue; /* >16KB distinct new flips in one frame: fall back to unflipped */
+        blits_finish();        /* ensure no in-flight blit is still reading flip_pool */
         flip_cache_reset();
         flushed = 1;
         i = (uint16_t)-1; /* restarts at i = 0 cleanly since rw[] is untouched */

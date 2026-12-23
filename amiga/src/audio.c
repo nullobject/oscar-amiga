@@ -1,4 +1,5 @@
-/* 4-channel Amiga Paula arcade SFX + roms/ed12 BGM engine (zero-copy Chip RAM, interrupt-free).
+/* 4-channel Amiga Paula arcade SFX + roms/ed12 BGM engine (zero-copy Chip RAM,
+ * 50 Hz Level-3 VERTB ISR, zero busy-waits).
  *
  * Channel layout (balanced Amiga Paula L/R stereo):
  *   AUD0 (L): BGM Lead Melody (YM3526 OPL wave)   -- 3rd SFX channel (prio >= 6 only, dynamic handback)
@@ -41,7 +42,10 @@ static uint32_t saved_lvl3;
 static volatile uint32_t *lvl3_vec;
 
 static inline void audio_lock(void) {
-  if (vbl_installed) custom.intena = INTF_VERTB;
+  if (vbl_installed) {
+    custom.intena = INTF_VERTB;
+    (void)*(volatile const uint16_t *)&custom.intenar;
+  }
 }
 
 static inline void audio_unlock(void) {
@@ -76,18 +80,10 @@ void audio_vbl_remove(void) {
 static uint8_t ch_ticks[4];
 static uint8_t ch_prio[4];
 static uint8_t ch_arm_silence[4];
-static uint8_t bgm_dma_off_mask;
+static uint8_t ch_pending_sfx[4]; /* 1-based index into sfx_table awaiting next-VBL DMA settle */
+static uint8_t ch_dma_off_mask;   /* channels whose DMA was disabled on THIS VBL tick */
 static uint8_t audio_muted;
 static uint8_t audio_paused;
-
-/* Wait >= 1 full scanline (~64 us) so Paula's audio DMA state machine sees DMA=0
- * before re-enabling a channel with a new ac_ptr/ac_len (2 line edges >= 1 line). */
-static void paula_dma_wait(void) {
-  uint16_t l0 = BEAM_LINE();
-  while (BEAM_LINE() == l0) continue;
-  l0 = BEAM_LINE();
-  while (BEAM_LINE() == l0) continue;
-}
 
 /* 3-voice BGM sequencer state indexed by Paula channel (AUD0=Lead, AUD1=Bass, AUD2=Arp) */
 struct BgmVoice {
@@ -120,7 +116,7 @@ static void bgm_silence_hw(void) {
     if (ch_ticks[v] == 0) {
       custom.dmacon = (uint16_t)(1U << v);
       custom.aud[v].ac_vol = 0;
-      bgm_dma_off_mask |= (uint8_t)(1U << v);
+      ch_dma_off_mask |= (uint8_t)(1U << v);
     }
   }
 }
@@ -227,17 +223,6 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
 static void bgm_apply_hw(void) {
   if (bgm_cur < 0 || audio_muted || audio_paused) return;
 
-  if (bgm_dma_off_mask) {
-    for (uint8_t v = 0; v < 3; v++) {
-      if ((bgm_dma_off_mask & (1U << v)) && ch_ticks[v] == 0 &&
-          bgm_v[v].dirty && bgm_v[v].note > 0 && bgm_v[v].note < 96) {
-        paula_dma_wait();
-        break;
-      }
-    }
-    bgm_dma_off_mask = 0;
-  }
-
   for (uint8_t v = 0; v < 3; v++) {
     if (ch_ticks[v] > 0) continue;
     struct BgmVoice *bv = &bgm_v[v];
@@ -259,11 +244,14 @@ static void bgm_apply_hw(void) {
       custom.aud[v].ac_vol = 0;
       if (bv->done) {
         custom.dmacon = (uint16_t)(1U << v);
-        bgm_dma_off_mask |= (uint8_t)(1U << v);
+        ch_dma_off_mask |= (uint8_t)(1U << v);
       }
       bv->dirty = 0;
       continue;
     }
+    /* If DMA was turned off on this channel during this VBL tick, defer re-enabling
+     * until the next VBL tick (20 ms >> 1 scanline settle, zero busy-wait!). */
+    if (ch_dma_off_mask & (1U << v)) continue;
     const struct BgmPatch *bp = &bgm_patches[bv->patch];
     uint8_t want_stage = (bv->age < bp->atk_pics) ? 0 : 1;
     uint8_t vol = (want_stage == 0)
@@ -291,11 +279,12 @@ bool audio_init(void) {
   audio_paused = 0;
   audio_triggers = 0;
   bgm_cur = -1;
-  bgm_dma_off_mask = 0;
+  ch_dma_off_mask = 0;
   for (uint8_t c = 0; c < 4; c++) {
     ch_ticks[c] = 0;
     ch_prio[c] = 0;
     ch_arm_silence[c] = 0;
+    ch_pending_sfx[c] = 0;
   }
   audio_stop();
   return true;
@@ -309,8 +298,9 @@ void audio_stop(void) {
     ch_ticks[c] = 0;
     ch_prio[c] = 0;
     ch_arm_silence[c] = 0;
+    ch_pending_sfx[c] = 0;
   }
-  bgm_dma_off_mask = 0x07;
+  ch_dma_off_mask = 0x0F;
   snd_rd = oscar_snd_wr;
   bgm_stop();
   audio_unlock();
@@ -326,8 +316,9 @@ void audio_pause(bool paused) {
       ch_ticks[c] = 0;
       ch_prio[c] = 0;
       ch_arm_silence[c] = 0;
+      ch_pending_sfx[c] = 0;
     }
-    bgm_dma_off_mask = 0x07;
+    ch_dma_off_mask = 0x0F;
   } else if (!audio_muted && bgm_cur >= 0) {
     for (uint8_t v = 0; v < 3; v++) bgm_v[v].dirty = 1;
     bgm_apply_hw();
@@ -350,8 +341,9 @@ bool audio_toggle_mute(void) {
       ch_ticks[c] = 0;
       ch_prio[c] = 0;
       ch_arm_silence[c] = 0;
+      ch_pending_sfx[c] = 0;
     }
-    bgm_dma_off_mask = 0x07;
+    ch_dma_off_mask = 0x0F;
   } else if (!audio_paused && bgm_cur >= 0) {
     for (uint8_t v = 0; v < 3; v++) bgm_v[v].dirty = 1;
     bgm_apply_hw();
@@ -361,8 +353,18 @@ bool audio_toggle_mute(void) {
   return m;
 }
 
-static void start_sfx(const struct SfxEntry *sc) {
+static void start_sfx_hw(uint8_t ch, const struct SfxEntry *sc) {
+  custom.aud[ch].ac_ptr = (UWORD *)(sfx_chip_data + sc->ofs);
+  custom.aud[ch].ac_len = (UWORD)sc->len_words;
+  custom.aud[ch].ac_per = (UWORD)sc->period;
+  custom.aud[ch].ac_vol = (UWORD)sc->vol;
+  custom.dmacon = (UWORD)(DMAF_SETCLR | (1U << ch));
+  ch_arm_silence[ch] = 1;
+}
+
+static void start_sfx(uint8_t sfx_idx) {
   if (audio_muted || audio_paused) return;
+  const struct SfxEntry *sc = &sfx_table[sfx_idx];
 
   static const uint8_t pref[4] = { 3, 2, 0, 1 };
   /* Per-channel minimum SFX priority required to borrow a playing BGM voice:
@@ -399,22 +401,22 @@ static void start_sfx(const struct SfxEntry *sc) {
   }
 
   uint16_t bit = (uint16_t)(1U << best);
-  if (!found_free || was_bgm) {
-    custom.dmacon = bit;
-    custom.aud[best].ac_vol = 0;
-    paula_dma_wait();
-  }
-
-  custom.aud[best].ac_ptr = (UWORD *)(sfx_chip_data + sc->ofs);
-  custom.aud[best].ac_len = (UWORD)sc->len_words;
-  custom.aud[best].ac_per = (UWORD)sc->period;
-  custom.aud[best].ac_vol = (UWORD)sc->vol;
-  custom.dmacon = (UWORD)(DMAF_SETCLR | bit);
-
   ch_ticks[best] = (uint8_t)(sc->dur_pics << 1);
   ch_prio[best] = prio;
-  ch_arm_silence[best] = 1;
   audio_triggers++;
+
+  if (!found_free || was_bgm || (ch_dma_off_mask & bit)) {
+    /* Turn DMA off now and fire cleanly at the start of the next VBL tick
+     * (guarantees >> 1 scanline settle with zero busy-wait inside VBlank). */
+    custom.dmacon = bit;
+    custom.aud[best].ac_vol = 0;
+    ch_dma_off_mask |= (uint8_t)bit;
+    ch_arm_silence[best] = 0;
+    ch_pending_sfx[best] = (uint8_t)(sfx_idx + 1);
+  } else {
+    ch_pending_sfx[best] = 0;
+    start_sfx_hw(best, sc);
+  }
 }
 
 static void audio_play_locked(uint8_t id) {
@@ -426,8 +428,9 @@ static void audio_play_locked(uint8_t id) {
       ch_ticks[c] = 0;
       ch_prio[c] = 0;
       ch_arm_silence[c] = 0;
+      ch_pending_sfx[c] = 0;
     }
-    bgm_dma_off_mask = 0x07;
+    ch_dma_off_mask = 0x0F;
     bgm_stop();
     return;
   }
@@ -439,9 +442,10 @@ static void audio_play_locked(uint8_t id) {
         ch_ticks[c] = 0;
         ch_prio[c] = 0;
         ch_arm_silence[c] = 0;
+        ch_pending_sfx[c] = 0;
+        ch_dma_off_mask |= (uint8_t)(1U << c);
         if (c < 3 && bgm_cur >= 0) {
           bgm_v[c].dirty = 1;
-          bgm_dma_off_mask |= (uint8_t)(1U << c);
         }
       }
     }
@@ -452,7 +456,7 @@ static void audio_play_locked(uint8_t id) {
     return;
   }
   if (id >= SFX_CMD_FIRST && id <= SFX_CMD_LAST) {
-    start_sfx(&sfx_table[id - SFX_CMD_FIRST]);
+    start_sfx((uint8_t)(id - SFX_CMD_FIRST));
     return;
   }
   if (id >= 0x29 && id <= 0x32) {
@@ -467,7 +471,19 @@ void audio_play(uint8_t id) {
 }
 
 void audio_update_vbl(void) {
+  /* A full 20 ms VBlank has elapsed since the previous tick, so any DMA-off from
+   * earlier ticks has long settled. */
+  ch_dma_off_mask = 0;
+
   for (uint8_t c = 0; c < 4; c++) {
+    if (ch_pending_sfx[c]) {
+      uint8_t idx = (uint8_t)(ch_pending_sfx[c] - 1);
+      ch_pending_sfx[c] = 0;
+      if (!audio_muted && !audio_paused && ch_ticks[c] > 0) {
+        start_sfx_hw(c, &sfx_table[idx]);
+      }
+      continue;
+    }
     if (ch_arm_silence[c]) {
       custom.aud[c].ac_ptr = (UWORD *)(sfx_chip_data + SFX_SILENCE_OFS);
       custom.aud[c].ac_len = (UWORD)(SFX_SILENCE_BYTES >> 1);
@@ -479,9 +495,9 @@ void audio_update_vbl(void) {
         ch_prio[c] = 0;
         custom.dmacon = (uint16_t)(1U << c);
         custom.aud[c].ac_vol = 0;
+        ch_dma_off_mask |= (uint8_t)(1U << c);
         if (c < 3 && bgm_cur >= 0) {
           bgm_v[c].dirty = 1;
-          bgm_dma_off_mask |= (uint8_t)(1U << c);
         }
       }
     }

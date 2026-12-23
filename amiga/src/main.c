@@ -302,7 +302,8 @@ int main(void) {
   custom.dmacon = DMAF_RASTER | DMAF_SPRITE;
   custom.cop1lc = (uint32_t)copper_list();
   custom.dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_COPPER | DMAF_BLITTER | BLITHOG_BIT;
-  clock_last = BEAM_LINE();
+  custom.bltafwm = 0xFFFF;
+  READ_BEAM_LINE_SAFE(clock_last);
 
   // frame: the recorded frame the picture being drawn shows. Two recorded
   // frames go by per picture, so it is the second of each pair.

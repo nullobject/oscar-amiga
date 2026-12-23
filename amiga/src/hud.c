@@ -51,8 +51,16 @@ void hud_flip(void) {
     c[0] = (uint16_t)(p >> 16);
     c[2] = (uint16_t)p;
   }
+  p = (uint32_t)(hud_buf[hud_back] + HUD_TOP_LINES * HUD_LINE_BYTES);
+  c = cop_hud_bot + REGION_BPLPT;
+  for (short i = 0; i < HUD_BPP; i++, c += 4, p += HUD_ROW_BYTES) {
+    c[0] = (uint16_t)(p >> 16);
+    c[2] = (uint16_t)p;
+  }
   if (hud_colours_changed) {
     c = cop_hud + REGION_COLOR + 2;
+    for (short i = 1; i < 32; i++, c += 2) *c = hud_colours[i];
+    c = cop_hud_bot + REGION_COLOR + 2;
     for (short i = 1; i < 32; i++, c += 2) *c = hud_colours[i];
     hud_colours_changed = 0;
   }

@@ -200,7 +200,7 @@ static bool show_overlay_wait(uint16_t max_frames, bool allow_skip, uint8_t mode
       uint8_t blink = (uint8_t)(((f / 20) & 1) == 0);
       if (mode == WAIT_TITLE_TEXT) {
         overlay_draw_title(hi, blink);
-      } else if (hud_active) {
+      } else if (hud_active && !copper_title_mode) {
         overlay_hud_title(hi, blink);
       }
     }
@@ -345,6 +345,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
   if (!reuse_loaded) {
     for (;;) {
       disk_begin();
+      copper_set_title_mode(false);
       ok = stage_change(&stage, stage_num, schip);
       disk_end();
       custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
@@ -481,16 +482,17 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
   return TITLE_QUIT;
 #else
   disk_begin();
+  copper_set_title_mode(true);
   bool has_art = overlay_load_title();
+  if (!has_art) copper_set_title_mode(false);
   disk_end();
   custom.potgo = 0xFF00;
 
 #if !defined(NOHUD)
   hud_clear();
+  for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
   if (has_art) {
     overlay_hud_title(session_hi_bcd, 1);
-  } else {
-    for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
   }
   for (short i = 0; i < 2; i++) {
     hud_draw();
@@ -517,7 +519,9 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
     return TITLE_START_GAME;
   }
 
-  /* Idle timeout on title artwork -> show authentic arcade High Score & Controls screen */
+  /* Idle timeout on title artwork -> restore split HUD and show High Score & Controls screen */
+  wait_line(SYNC_LINE);
+  copper_set_title_mode(false);
 #if !defined(NOHUD)
   overlay_hud_title(session_hi_bcd, 1);
 #endif

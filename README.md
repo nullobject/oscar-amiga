@@ -93,8 +93,9 @@ packs, and binaries — use `make -j` to build the 8 stages in parallel, and
     `stage_change()` frees the previous stage before loading the next so only
     one stage is resident in 1 MB Chip RAM at a time.
   - `src/scene.c`, `src/bobs.s`, `src/blit.c`, `src/hud.c`, `src/hudcell.s`,
-    `src/copper.c` — 256×240 5-bitplane scrolling playfield (292K Chip RAM),
-    68000 assembly blitter bob engine, and copper-split 256×32 HUD strip
+    `src/copper.c` — 5-bitplane scrolling playfield (292K Chip RAM), 68000
+    assembly blitter bob engine, and copper-split top + bottom arcade HUD
+    strips (16px top + 220px playfield + 16px bottom inside standard 256-line PAL)
   - `src/main.c`, `src/recording.c` — original 2-stage replay demo (`oscar`)
   - `tools/convert_stage.py`, `tools/build_stage_sprites.py`,
     `tools/convert_title.py`, `tools/convert_sprites.py` — build per-stage Amiga

@@ -12,7 +12,7 @@
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 # DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
 # DEFS=-DNOPRI: wait for the blitter without giving it priority, for comparison.
-# DEFS=-DHUD_BOTTOM: the HUD strip below the playfield, not above it. DEFS=-DNOHUD: no HUD.
+# DEFS=-DNOHUD: no HUD (240-line playfield alone).
 # DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
 CONFIG = +kick13
 EXE = build/oscar
@@ -21,9 +21,9 @@ OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/hudcell.o build/as
 PACKS = build/stage1.pak build/stage7.pak build/stage1.rec build/stage7.rec
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
-OPT_hud = -O2
+OPT_hud = -O2 -size
 OPT_blit = -O2
-OPT_copper = -O2
+OPT_copper = -O2 -size
 
 # Rebuild when DEFS or COLOURS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
@@ -140,7 +140,7 @@ build/trans/game_rt.o: src/game_rt.s
 	vasmm68k_mot -quiet -nosym -DLIVE_GAME=1 -Fhunk -o $@ $<
 
 build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<

@@ -21,9 +21,9 @@ OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/hudcell.o build/as
 PACKS = build/stage1.pak build/stage7.pak build/stage1.rec build/stage7.rec
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 OPT_scene = -O3
-OPT_hud = -O2
+OPT_hud = -O2 -size
 OPT_blit = -O2
-OPT_copper = -O2
+OPT_copper = -O2 -size
 
 # Rebuild when DEFS or COLOURS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
@@ -140,7 +140,7 @@ build/trans/game_rt.o: src/game_rt.s
 	vasmm68k_mot -quiet -nosym -DLIVE_GAME=1 -Fhunk -o $@ $<
 
 build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<

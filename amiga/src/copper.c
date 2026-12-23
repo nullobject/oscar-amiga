@@ -6,9 +6,10 @@
 #include "hud.h"
 #include "scene.h"
 
-#define COP_WORDS 320
+#define COP_WORDS 304
 static __chip uint16_t list[COP_WORDS];
 uint16_t *cop_playfield, *cop_hud, *cop_hud_bot;
+bool copper_title_mode;
 
 static uint16_t *c;
 static bool past_255; // the copper has already waited beyond line 255
@@ -48,6 +49,7 @@ void copper_palette(const uint16_t *palette) {
 void copper_init(void) {
   c = list;
   past_255 = false;
+  copper_title_mode = false;
   move(0x08e, (uint16_t)((DISPLAY_TOP << 8) | DIW_LEFT));
   move(0x090, (uint16_t)(((DISPLAY_BOTTOM & 0xff) << 8) | ((DIW_LEFT + SCREEN_WIDTH) & 0xff)));
   move(0x092, DDFSTRT_VALUE);
@@ -97,5 +99,17 @@ void copper_init(void) {
   *c++ = 0xffff;
   *c++ = 0xfffe;
 }
+
+#if defined(HUD_SPLIT)
+void copper_set_title_mode(bool on) {
+  copper_title_mode = on;
+  uint16_t top_end = on ? (uint16_t)(DISPLAY_TOP + DISPLAY_LINES - SCREEN_HEIGHT - HUD_GAP)
+                        : (uint16_t)(HUD_TOP + HUD_TOP_LINES);
+  /* Relative to cop_playfield: -4 is wait(top_end), +90 is wait(pf_top), +94 is 0xffdf before bot wait. */
+  cop_playfield[-4] = (uint16_t)(((top_end & 0xff) << 8) | 0x01);
+  cop_playfield[90] = (uint16_t)((((top_end + HUD_GAP) & 0xff) << 8) | 0x01);
+  cop_playfield[94] = on ? 0xffff : 0xffdf;
+}
+#endif
 
 uint16_t *copper_list(void) { return list; }

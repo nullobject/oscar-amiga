@@ -86,9 +86,17 @@
 extern uint16_t *cop_playfield; // the playfield's region
 extern uint16_t *cop_hud;       // the HUD's (top strip in split mode, NULL with -DNOHUD)
 extern uint16_t *cop_hud_bot;   // the bottom HUD strip (non-NULL only in split mode)
+extern bool copper_title_mode;  // true while split copper list is in full 240-line title layout
 
 /** Builds the list. Every colour starts black. */
 void copper_init(void);
+#if defined(HUD_SPLIT)
+/** Switches between gameplay layout (16 top + 220 playfield + 16 bottom)
+ *  and full-height title layout (14 top + 240 playfield, no bottom strip) within 44..299. */
+void copper_set_title_mode(bool on);
+#else
+#define copper_set_title_mode(on) do {} while (0)
+#endif
 /** Sets the playfield's 32 colours. */
 void copper_palette(const uint16_t *palette);
 /** The list, for COP1LC. */

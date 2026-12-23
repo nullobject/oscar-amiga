@@ -161,12 +161,12 @@ bool overlay_load_title(void) {
 
   if (ok) {
     uint8_t *row_dst = scene_overlay_begin();
-    /* Title art has 25 blank sky lines at top and copyright ending at y=231;
-     * when split HUD crops the playfield to 220 lines, skip 16 top lines so
-     * both the logo and copyright sit cleanly centered in the window. */
-    uint16_t skip_top = (PLAYFIELD_VISIBLE < SCREEN_HEIGHT) ? 16 : 0;
+    /* In full-height title mode (copper_title_mode), display all 240 rows uncropped;
+     * otherwise skip 16 top blank sky lines to center logo + copyright in 220 rows. */
+    uint16_t vis_h = copper_title_mode ? SCREEN_HEIGHT : PLAYFIELD_VISIBLE;
+    uint16_t skip_top = (vis_h < SCREEN_HEIGHT) ? 16 : 0;
     const uint16_t *src = (const uint16_t *)(buf + (uint32_t)skip_top * NB_BPP * 32);
-    for (uint16_t y = 0; y < PLAYFIELD_VISIBLE; y++, row_dst += SCENE_LINE_BYTES) {
+    for (uint16_t y = 0; y < vis_h; y++, row_dst += SCENE_LINE_BYTES) {
       uint8_t *pl = row_dst;
       for (uint8_t p = 0; p < NB_BPP; p++, pl += BUF_STRIDE) {
         uint16_t *d = (uint16_t *)pl;
@@ -190,8 +190,10 @@ void overlay_hud_title(uint32_t hi_bcd, uint8_t blink) {
   hud_put_str(2, 0, "1UP 0000000", 0);
   hud_put_str(18, 0, "TOP", 1);
   hud_put_str(22, 0, sc, 3);
-  if (blink) hud_put_str(2, 2, "PUSH FIRE OR SPACE TO START", 3);
-  hud_put_str(4, 3, "F1-F8:STG  M:MUTE  I:GOD", 2);
+  if (!copper_title_mode) {
+    if (blink) hud_put_str(2, 2, "PUSH FIRE OR SPACE TO START", 3);
+    hud_put_str(4, 3, "F1-F8:STG  M:MUTE  I:GOD", 2);
+  }
 #endif
 }
 

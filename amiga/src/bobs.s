@@ -809,15 +809,23 @@ _bob_hflip_into:
         cmp.w   #1,d2
         bne.s   .w2_img
 
-        ; --- w = 1 (16px wide): byte-direct bit reversal (zero shifts!) ---
+        ; --- w = 1 (16px wide): zero-skip + byte-direct bit reversal ---
         moveq   #0,d0
         moveq   #0,d1
 .w1_img:
+        tst.w   (a4)
+        beq.s   .w1_iz
         move.b  (a4)+,d0                ; src hi byte -> dst lo byte
         move.b  (a4)+,d1                ; src lo byte -> dst hi byte
         move.b  (a3,d1.w),(a2)+
         move.b  (a3,d0.w),(a2)+
         dbra    d6,.w1_img
+        bra.s   .w1_im_dn
+.w1_iz:
+        addq.l  #2,a4
+        clr.w   (a2)+
+        dbra    d6,.w1_img
+.w1_im_dn:
 
         move.l  BI_MSK(a0),a4
         moveq   #0,d7                   ; OR of rightmost mask words
@@ -841,13 +849,15 @@ _bob_hflip_into:
         dbra    d6,.w1_msk
         bra.s   .calc_slack
 
-        ; --- w = 2 (32px wide): byte-direct bit reversal (zero shifts!) ---
+        ; --- w = 2 (32px wide): zero-skip + byte-direct bit reversal ---
 .w2_img:
         moveq   #0,d0
         moveq   #0,d1
         moveq   #0,d2
         moveq   #0,d3
 .w2_ilp:
+        tst.l   (a4)
+        beq.s   .w2_iz
         move.b  (a4)+,d0                ; b0 -> out[3]
         move.b  (a4)+,d1                ; b1 -> out[2]
         move.b  (a4)+,d2                ; b2 -> out[1]
@@ -857,6 +867,12 @@ _bob_hflip_into:
         move.b  (a3,d1.w),(a2)+
         move.b  (a3,d0.w),(a2)+
         dbra    d6,.w2_ilp
+        bra.s   .w2_im_dn
+.w2_iz:
+        addq.l  #4,a4
+        clr.l   (a2)+
+        dbra    d6,.w2_ilp
+.w2_im_dn:
 
         move.l  BI_MSK(a0),a4
         moveq   #0,d7

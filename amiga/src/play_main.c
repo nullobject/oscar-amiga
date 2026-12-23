@@ -602,20 +602,31 @@ int main(void) {
     blit_wait();
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
 
-    /* Flip on SYNC_LINE once the previous picture has stayed up 2 video frames.
-     * If a busy frame finished slightly past SYNC_LINE (lines 294..308, still
-     * well before copper restarts at line 0), flip immediately instead of
-     * spinning 312 lines and dropping from 25 fps to 16.7 fps. */
+    /* Flip on SYNC_LINE once the previous picture has stayed up PICTURE_FRAMES
+     * hardware VBlanks (tracked by the 50 Hz audio_vbl_isr counter).
+     * Using audio_vbl_count instead of clock_tick() avoids a wrap-around race
+     * when a picture finishes right at SYNC_LINE (~298..299 lines) and
+     * wait_line(SYNC_LINE) spins 312 lines without clock_tick() seeing it,
+     * which previously caused spurious 3-VBL drops on ~300-line frames.
+     * If a busy frame already reached PICTURE_FRAMES VBlanks and is slightly
+     * past SYNC_LINE (lines 294..308, still before copper restarts at line 0),
+     * flip immediately instead of spinning a whole extra frame. */
     uint32_t now = clock_tick();
     uint16_t cur_line = clock_last;
-    if (!(now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2 &&
+    uint32_t vc = audio_vbl_count;
+    if (!((uint32_t)(vc - vbl_prev) >= PICTURE_FRAMES &&
           cur_line >= SYNC_LINE && cur_line <= 308)) {
-      for (;;) {
+      while ((uint32_t)(vc - vbl_prev) < PICTURE_FRAMES) {
+        uint32_t v2 = audio_vbl_count;
+        if (v2 != vc) {
+          vc = v2;
+          clock_tick();
+        }
+      }
+      now = clock_tick();
+      if (!(clock_last >= SYNC_LINE && clock_last <= 308)) {
         wait_line(SYNC_LINE);
         now = clock_tick();
-        if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
-        wait_line_leave(SYNC_LINE);
-        clock_tick();
       }
     }
     scene_flip();

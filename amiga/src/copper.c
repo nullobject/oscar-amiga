@@ -6,7 +6,7 @@
 #include "hud.h"
 #include "scene.h"
 
-#define COP_WORDS 360
+#define COP_WORDS 364
 #define SKY_COP_WORDS 48 /* up to 10 WAIT+MOVE pairs + line-255 wrap + COPJMP2/END */
 static __chip uint16_t list[COP_WORDS];
 uint16_t *cop_playfield, *cop_hud, *cop_hud_bot;
@@ -188,6 +188,8 @@ void copper_init(void) {
 #else
   const uint16_t hud_modulo = HUD_LINE_BYTES - FETCH_BYTES;
   const uint16_t hud_con0 = (HUD_BPP << 12) | 0x0200;
+  move(0x100, 0x0200);
+  wait(HUD_TOP - 8); // give hud_flip() 60+ lines after SYNC_LINE before cop_hud reads BPLPT
   cop_hud = region(hud_modulo);
   move(0x100, hud_con0);
   wait(HUD_TOP + HUD_TOP_LINES);

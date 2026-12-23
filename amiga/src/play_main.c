@@ -1134,7 +1134,7 @@ int main(void) {
     uint16_t cur_line = clock_last;
     uint32_t vc = audio_vbl_count;
     if (!((uint32_t)(vc - vbl_prev) >= PICTURE_FRAMES &&
-          cur_line >= SYNC_LINE && cur_line <= 308)) {
+          cur_line >= SYNC_LINE && cur_line <= 300)) {
       while ((uint32_t)(vc - vbl_prev) < PICTURE_FRAMES) {
         uint32_t v2 = audio_vbl_count;
         if (v2 != vc) {
@@ -1143,16 +1143,16 @@ int main(void) {
         }
       }
       now = clock_tick();
-      if (!(clock_last >= SYNC_LINE && clock_last <= 308)) {
+      if (!(clock_last >= SYNC_LINE && clock_last <= 300)) {
         wait_line(SYNC_LINE);
         now = clock_tick();
       }
     }
-    scene_flip();
-    copper_sky_update(cam_y);
 #if !defined(NOHUD)
     hud_flip();
 #endif
+    scene_flip();
+    copper_sky_update(cam_y);
 
     uint32_t vbl_now = audio_vbl_count;
     uint32_t vbl_dt = vbl_now - vbl_prev;

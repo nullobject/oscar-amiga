@@ -90,7 +90,7 @@ void copper_init(void);
  *  Always disables any active Copper sky gradient. */
 void copper_set_title_mode(bool on);
 #endif
-/** Configures a 1-pen feathered Copper sky gradient on palette pen @p pen (1..31),
+/** Configures a 1-pen Copper sky gradient on palette pen @p pen (1..31),
  *  anchored at camera Y @p base_cam_y (for subtle vertical parallax). Call
  *  copper_sky_update() after copper_palette() to populate the Copper instructions. */
 void copper_sky_set(enum CopperSkyKind kind, uint8_t pen, int16_t base_cam_y);

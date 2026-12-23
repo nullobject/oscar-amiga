@@ -205,7 +205,7 @@ void overlay_hud_title(uint32_t hi_bcd, uint8_t blink) {
   hud_put_str(18, 0, "TOP", 1);
   hud_put_str(22, 0, sc, 3);
   if (!copper_title_mode) {
-    if (blink) hud_put_str(2, 2, "PUSH FIRE OR SPACE TO START", 3);
+    if (blink) hud_put_str(2, 2, "PRESS FIRE OR SPACE TO START", 3);
     hud_put_str(4, 3, "F1-F8:STG  M:MUTE  I:GOD", 2);
   }
 #endif
@@ -213,8 +213,7 @@ void overlay_hud_title(uint32_t hi_bcd, uint8_t blink) {
 
 void overlay_hud_attract_banner(uint8_t phase) {
 #if !defined(NOHUD)
-  hud_put_str(0, 0, "DEMO MODE ", 0);
-  hud_put_str(0, 1, (phase & 1) ? "PUSH FIRE " : "          ", 0);
+  hud_put_str(0, 1, (phase & 1) ? "PRESS FIRE" : "          ", 0);
 #endif
 }
 
@@ -284,7 +283,7 @@ void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
   draw_centered(9, "PSYCHO-NICS OSCAR", 1);
   draw_centered(11, "\x11 1987 DATA EAST CORPORATION", 2);
   draw_centered(12, "\x11 2026 NULLOBJECT (AMIGA OCS)", 0);
-  if (blink) draw_centered(17, "PUSH FIRE OR SPACE TO START", 3);
+  if (blink) draw_centered(17, "PRESS FIRE OR SPACE TO START", 3);
   draw_centered(21, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
   scene_flip();
 }

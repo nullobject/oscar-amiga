@@ -25,7 +25,7 @@ void overlay_hud_title(uint32_t hi_bcd, uint8_t blink);
 /** Draws the authentic arcade High Score table + Amiga controls reminder and flips it. */
 void overlay_draw_hiscores(uint32_t session_hi_bcd, uint8_t session_hi_stage);
 
-/** Stamps the blinking DEMO / PUSH FIRE prompt into the HUD strip during attract mode. */
+/** Stamps the blinking PRESS FIRE prompt into the HUD strip during attract mode. */
 void overlay_hud_attract_banner(uint8_t phase);
 
 /** Draws the authentic arcade "STAGE X / Get Ready! / PLAYER 1 / N OSCAR LEFT"

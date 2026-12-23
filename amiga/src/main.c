@@ -60,22 +60,11 @@ extern struct GfxBase *GfxBase;
 #else
 #define BLITHOG_BIT 0
 #endif
-void wait_line(uint16_t pos) {
-  while (BEAM_LINE() != pos) continue;
-}
-
 static uint32_t clock_lines;
 static uint16_t clock_last;
 uint32_t clock_tick(void) {
-  // The line is in two registers, read one after the other, and a read as the
-  // frame wraps can pair the old ninth bit with the new low byte (line 256 for
-  // line 0): take a line that two reads in a row agree on.
-  uint16_t line = BEAM_LINE();
-  for (;;) {
-    uint16_t again = BEAM_LINE();
-    if (again == line) break;
-    line = again;
-  }
+  uint16_t line;
+  READ_BEAM_LINE_SAFE(line);
   int16_t d = (int16_t)(line - clock_last);
   if (d < 0) d = (int16_t)(d + FRAME_LINES);
   clock_last = line;
@@ -356,7 +345,7 @@ int main(void) {
       wait_line(SYNC_LINE);
       now = clock_tick();
       if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
-      wait_line(SYNC_LINE + 1); // a frame too early: leave this line, and come back to it
+      wait_line_leave(SYNC_LINE); // a frame too early: leave this line, and come back to it
       clock_tick();
     }
     scene_flip();

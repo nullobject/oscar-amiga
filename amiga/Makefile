@@ -196,6 +196,9 @@ live-assets: build/live-verify.stamp build/config.h build/config.inc build/hud.f
 verify-sprites: $(LIVE_PACKS)
 	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
 
+bench-play: play
+	./tools/bench_play.sh
+
 play: $(PLAY_EXE) $(LIVE_PACKS) build/live-verify.stamp
 
 PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
@@ -229,4 +232,4 @@ run-adf-play: adf-play
 clean:
 	rm -rf build
 
-.PHONY: all run clean assets adf run-adf play run-play live-assets verify-sprites adf-play run-adf-play
+.PHONY: all run clean assets adf run-adf play run-play live-assets verify-sprites bench-play adf-play run-adf-play

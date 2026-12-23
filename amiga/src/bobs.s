@@ -908,6 +908,39 @@ _bob_hflip_into:
         movem.l (sp)+,d2-d7/a2-a4
         rts
 
+; void wait_line(__reg("d0") uint16_t pos)
+; Polls VPOSR/VHPOSR in 36 CPU cycles (~9 us even under 5bpp DMA) so it cannot
+; step over a 63.5 us PAL scanline.
+        xdef    _wait_line
+_wait_line:
+        move.l  d2,-(sp)
+        and.l   #$01ff,d0
+        lsl.l   #8,d0
+        move.l  #$0001ff00,d2
+        lea     $dff004,a0
+.wl:    move.l  (a0),d1
+        and.l   d2,d1
+        cmp.l   d0,d1
+        bne.s   .wl
+        move.l  (sp)+,d2
+        rts
+
+; void wait_line_leave(__reg("d0") uint16_t pos)
+; Spins only while the beam is still on `pos` (exits immediately if past it).
+        xdef    _wait_line_leave
+_wait_line_leave:
+        move.l  d2,-(sp)
+        and.l   #$01ff,d0
+        lsl.l   #8,d0
+        move.l  #$0001ff00,d2
+        lea     $dff004,a0
+.wll:   move.l  (a0),d1
+        and.l   d2,d1
+        cmp.l   d0,d1
+        beq.s   .wll
+        move.l  (sp)+,d2
+        rts
+
 bitrev_tab:
         dc.b $00,$80,$40,$c0,$20,$a0,$60,$e0,$10,$90,$50,$d0,$30,$b0,$70,$f0
         dc.b $08,$88,$48,$c8,$28,$a8,$68,$e8,$18,$98,$58,$d8,$38,$b8,$78,$f8

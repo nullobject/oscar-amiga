@@ -63,19 +63,11 @@ extern void oscar_run_frame(void);
 #define PICTURE_FRAMES 2
 #define BUDGET (PICTURE_FRAMES * FRAME_LINES)
 
-void wait_line(uint16_t pos) {
-  while (BEAM_LINE() != pos) continue;
-}
-
 static uint32_t clock_lines;
 static uint16_t clock_last;
 uint32_t clock_tick(void) {
-  uint16_t line = BEAM_LINE();
-  for (;;) {
-    uint16_t again = BEAM_LINE();
-    if (again == line) break;
-    line = again;
-  }
+  uint16_t line;
+  READ_BEAM_LINE_SAFE(line);
   int16_t d = (int16_t)(line - clock_last);
   if (d < 0) d = (int16_t)(d + FRAME_LINES);
   clock_last = line;
@@ -143,7 +135,7 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
   /* Wait for any already-held start key to release briefly */
   while (allow_skip && f < 10 && !want_quit && (*ciaa_pra & 0x40)) {
     wait_line(SYNC_LINE);
-    wait_line(SYNC_LINE + 1);
+    wait_line_leave(SYNC_LINE);
     if (!any_start_pressed()) break;
     f++;
   }
@@ -153,7 +145,7 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
       overlay_draw_title(hi, (uint8_t)(((f / 20) & 1) == 0));
     }
     wait_line(SYNC_LINE);
-    wait_line(SYNC_LINE + 1);
+    wait_line_leave(SYNC_LINE);
     if (want_mute) {
       want_mute = 0;
       audio_toggle_mute();
@@ -475,6 +467,7 @@ int main(void) {
   uint32_t ph_sum[SCENE_PHASES] = {0, 0, 0, 0};
   uint16_t logic_max = 0, draw_max = 0, total_max = 0;
   uint32_t took[4] = {0, 0, 0, 0};
+  uint32_t vbl_prev = audio_vbl_count, vbl_sum = 0;
 #if defined(TEST_ALL_STAGES)
   struct StageTestLog {
     uint8_t ok;
@@ -502,7 +495,7 @@ int main(void) {
       audio_pause(true);
       while (!want_pause && !want_quit && (*ciaa_pra & 0x40)) {
         wait_line(SYNC_LINE);
-        wait_line(SYNC_LINE + 1);
+        wait_line_leave(SYNC_LINE);
         poll_keyboard();
         if (want_mute) {
           want_mute = 0;
@@ -520,10 +513,12 @@ int main(void) {
       audio_play(0x0E);
       clock_tick();
       flipped = clock_tick();
+      vbl_prev = audio_vbl_count;
     }
     if (want_restart) {
       want_restart = 0;
       if (!load_live_stage(cur_stage, 0, &schip, &flipped)) break;
+      vbl_prev = audio_vbl_count;
       tick = 2;
     }
     if (want_stage) {
@@ -531,6 +526,7 @@ int main(void) {
       want_stage = 0;
       if (ns >= 1 && ns <= 8) {
         if (!load_live_stage(ns, 0, &schip, &flipped)) break;
+        vbl_prev = audio_vbl_count;
         tick = 2;
       }
     }
@@ -557,6 +553,7 @@ int main(void) {
       }
 #endif
       if (!load_live_stage(ns, kp, &schip, &flipped)) break;
+      vbl_prev = audio_vbl_count;
       tick = 2;
     }
 
@@ -607,7 +604,7 @@ int main(void) {
       wait_line(SYNC_LINE);
       now = clock_tick();
       if (now - flipped >= PICTURE_FRAMES * FRAME_LINES - FRAME_LINES / 2) break;
-      wait_line(SYNC_LINE + 1);
+      wait_line_leave(SYNC_LINE);
       clock_tick();
     }
     scene_flip();
@@ -615,8 +612,16 @@ int main(void) {
     hud_flip();
 #endif
 
+    uint32_t vbl_now = audio_vbl_count;
+    uint32_t vbl_dt = vbl_now - vbl_prev;
+    vbl_prev = vbl_now;
+    vbl_sum += vbl_dt;
     uint16_t n = 0;
-    for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;
+    if (vbl_dt >= PICTURE_FRAMES) {
+      n = (vbl_dt - PICTURE_FRAMES > 3) ? 3 : (uint16_t)(vbl_dt - PICTURE_FRAMES);
+    } else {
+      for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;
+    }
     flipped = now;
     took[n]++;
     pictures++;
@@ -657,11 +662,15 @@ int main(void) {
       stage_bobs = 0;
       stage_miss0 = sprites_missing;
       if (!load_live_stage((uint8_t)(test_idx + 1), 0, &schip, &flipped)) break;
+      vbl_prev = audio_vbl_count;
       tick = 2;
     }
 #endif
 #if defined(BENCH)
-    if (pictures >= 550) break;
+#if !defined(BENCH_PICS)
+#define BENCH_PICS 550
+#endif
+    if (pictures >= BENCH_PICS) break;
 #endif
   }
 
@@ -690,8 +699,9 @@ int main(void) {
     fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu audio_triggers %lu\n",
             (unsigned long)pictures, (unsigned long)tick, (unsigned long)bobs_sum,
             (unsigned long)sprites_missing, (unsigned long)audio_triggers);
-    fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu\n",
-            (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3]);
+    fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu vbl_frames %lu\n",
+            (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3],
+            (unsigned long)vbl_sum);
     fprintf(out, "logic_avg %lu (t1=%lu t2=%lu) logic_max %u draw_avg %lu draw_max %u total_max %u (budget %u)\n",
             pictures ? (unsigned long)((lg1_sum + lg2_sum) / pictures) : 0UL,
             pictures ? (unsigned long)(lg1_sum / pictures) : 0UL,

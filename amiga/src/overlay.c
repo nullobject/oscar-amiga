@@ -52,6 +52,7 @@ static const uint8_t hi_areas[10] = { 4, 4, 4, 4, 3, 3, 3, 3, 3, 3 };
 static uint8_t *ov_scr;
 
 static void ov_begin(void) {
+  copper_set_title_sky(false);
   ov_scr = scene_overlay_begin();
   copper_palette(overlay_pal);
 }
@@ -187,6 +188,11 @@ bool overlay_load_title(void) {
       }
     }
     copper_palette(pal);
+#if defined(NOHUD)
+    copper_set_title_sky(true);
+#else
+    if (copper_title_mode) copper_set_title_sky(true);
+#endif
     scene_flip();
   }
   if (buf) FreeMem(buf, raw_bytes);

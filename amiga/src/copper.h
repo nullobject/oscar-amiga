@@ -49,6 +49,7 @@
 #define HUD_BOT_TOP (PLAYFIELD_TOP + PLAYFIELD_VISIBLE + HUD_GAP)
 #endif
 #define DISPLAY_BOTTOM (DISPLAY_TOP + DISPLAY_LINES) // first line below the display
+#define TITLE_PLAYFIELD_TOP (DISPLAY_TOP + DISPLAY_LINES - SCREEN_HEIGHT) // raster line of title row 0
 
 // The line the buffers are flipped on. The pokes only have to land after the
 // copper has set up the last region of this frame and before the next frame
@@ -77,9 +78,13 @@ void copper_init(void);
 #define copper_set_title_mode(on) do {} while (0)
 #else
 /** Switches between gameplay layout (16 top + 220 playfield + 16 bottom)
- *  and full-height title layout (14 top + 240 playfield, no bottom strip) within 44..299. */
+ *  and full-height title layout (14 top + 240 playfield, no bottom strip) within 44..299.
+ *  Always disables the title sky gradient; call copper_set_title_sky(true) after if desired. */
 void copper_set_title_mode(bool on);
 #endif
+/** Enables or disables the 2-pen ping-pong Copper sunset sky gradient (COLOR14/COLOR15)
+ *  for the 240-line title screen artwork. */
+void copper_set_title_sky(bool on);
 /** Sets the playfield's 32 colours. */
 void copper_palette(const uint16_t *palette);
 /** The list, for COP1LC. */

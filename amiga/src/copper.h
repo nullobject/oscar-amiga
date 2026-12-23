@@ -74,10 +74,9 @@ extern bool copper_title_mode;  // true while copper list is in full 240-line ti
 
 enum CopperSkyKind {
   COPPER_SKY_NONE = 0,
-  COPPER_SKY_TITLE,  /* 240-line title screen: 0x87F purple -> 0xFA9 warm sunset */
-  COPPER_SKY_MIST,   /* Stages 1 & 5: 0x9BE sky blue -> 0xEFF sunlit mist */
-  COPPER_SKY_DESERT, /* Stage 2: 0x9BE sky blue -> 0xFDB warm desert horizon */
-  COPPER_SKY_SUNSET  /* Stage 3: 0x87F purple -> 0xFA9 warm sunset */
+  COPPER_SKY_TITLE,  /* 240-line title screen: 0xE89 soft coral -> 0x87F purple (top 2/3) */
+  COPPER_SKY_BLUE,   /* Stages 1, 2 & 5: 0x4BD soft aqua-sky -> 0x9BE sky blue (top 2/3) */
+  COPPER_SKY_SUNSET  /* Stage 3: 0xE89 soft coral -> 0x87F purple (top 2/3) */
 };
 
 /** Builds the list. Every colour starts black. */

@@ -6,8 +6,8 @@
 #include "hud.h"
 #include "scene.h"
 
-#define COP_WORDS 364
-#define SKY_COP_WORDS 48 /* up to 10 WAIT+MOVE pairs + line-255 wrap + COPJMP2/END */
+#define COP_WORDS 352
+#define SKY_COP_WORDS 36 /* up to 7 WAIT+MOVE pairs + line-255 wrap + COPJMP2/END */
 static __chip uint16_t list[COP_WORDS];
 uint16_t *cop_playfield, *cop_hud, *cop_hud_bot;
 static uint16_t *cop_sky_start;
@@ -18,29 +18,22 @@ struct SkyStop {
   uint16_t color;
 };
 
-/* Every sky gradient holds the authentic arcade sky colour solid across the upper
- * half of the sky and transitions across the lower half in strictly equal-width
- * monotonic OCS core steps (zero corner slivers, 5-10 Copper moves). */
-static const struct SkyStop sky_title_stops[11] = {
-  {   0, 0x87f }, { 120, 0x97e }, { 132, 0xa7e }, { 144, 0xb7d },
-  { 156, 0xc7c }, { 168, 0xd7b }, { 180, 0xd8b }, { 192, 0xe8a },
-  { 204, 0xe9a }, { 216, 0xf99 }, { 228, 0xfa9 }
+/* CIE-Lab optimized 7-step gradients across the top 2/3 of the viewport, holding
+ * the exact original arcade sky colour solid across the bottom 1/3 so thruster
+ * exhausts, distant mountains, and lower scenery blend natively. */
+static const struct SkyStop sky_title_stops[8] = {
+  {   0, 0xe89 }, {  23, 0xe8a }, {  46, 0xd8b }, {  69, 0xc7b },
+  {  91, 0xb7c }, { 114, 0xa7d }, { 137, 0x97e }, { 160, 0x87f }
 };
 
-static const struct SkyStop sky_sunset_stops[11] = {
-  {   0, 0x87f }, { 108, 0x97e }, { 119, 0xa7e }, { 130, 0xb7d },
-  { 141, 0xc7c }, { 152, 0xd7b }, { 163, 0xd8b }, { 174, 0xe8a },
-  { 185, 0xe9a }, { 196, 0xf99 }, { 207, 0xfa9 }
+static const struct SkyStop sky_sunset_stops[8] = {
+  {   0, 0xe89 }, {  21, 0xe8a }, {  42, 0xd8b }, {  63, 0xc7b },
+  {  83, 0xb7c }, { 104, 0xa7d }, { 125, 0x97e }, { 146, 0x87f }
 };
 
-static const struct SkyStop sky_mist_stops[6] = {
-  {   0, 0x9be }, {  88, 0xace }, { 100, 0xbdf }, { 112, 0xcef },
-  { 124, 0xdef }, { 136, 0xeff }
-};
-
-static const struct SkyStop sky_desert_stops[7] = {
-  {   0, 0x9be }, { 106, 0xace }, { 119, 0xbcd }, { 132, 0xcdd },
-  { 145, 0xddc }, { 158, 0xedc }, { 171, 0xfdb }
+static const struct SkyStop sky_blue_stops[8] = {
+  {   0, 0x4bd }, {  21, 0x5bd }, {  41, 0x6bd }, {  62, 0x7bd },
+  {  82, 0x6be }, { 103, 0x7be }, { 123, 0x8be }, { 144, 0x9be }
 };
 
 static enum CopperSkyKind sky_kind;
@@ -140,10 +133,9 @@ void copper_sky_update(int16_t cam_y) {
   const struct SkyStop *stops = NULL;
   short nstops = 0;
   switch (sky_kind) {
-    case COPPER_SKY_TITLE:  stops = sky_title_stops;  nstops = 11; break;
-    case COPPER_SKY_MIST:   stops = sky_mist_stops;   nstops = 6;  break;
-    case COPPER_SKY_DESERT: stops = sky_desert_stops; nstops = 7;  break;
-    case COPPER_SKY_SUNSET: stops = sky_sunset_stops; nstops = 11; break;
+    case COPPER_SKY_TITLE:  stops = sky_title_stops;  nstops = 8; break;
+    case COPPER_SKY_BLUE:   stops = sky_blue_stops;   nstops = 8; break;
+    case COPPER_SKY_SUNSET: stops = sky_sunset_stops; nstops = 8; break;
     default: return;
   }
 

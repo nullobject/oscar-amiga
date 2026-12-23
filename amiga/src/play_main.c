@@ -347,10 +347,10 @@ static void setup_stage_sky(uint8_t stage_num, const uint16_t *pal, int16_t cam_
   uint16_t want_col = 0;
   int16_t base_y = 0;
   switch (stage_num) {
-    case 1: kind = COPPER_SKY_MIST;   want_col = 0x9be; base_y = 272; break;
-    case 2: kind = COPPER_SKY_DESERT; want_col = 0x9be; base_y = 16;  break;
+    case 1: kind = COPPER_SKY_BLUE;   want_col = 0x9be; base_y = 272; break;
+    case 2: kind = COPPER_SKY_BLUE;   want_col = 0x9be; base_y = 16;  break;
     case 3: kind = COPPER_SKY_SUNSET; want_col = 0x87f; base_y = 8;   break;
-    case 5: kind = COPPER_SKY_MIST;   want_col = 0x9be; base_y = 16;  break;
+    case 5: kind = COPPER_SKY_BLUE;   want_col = 0x9be; base_y = 16;  break;
     default: copper_sky_off(); return;
   }
   uint8_t sky_pen = 0;

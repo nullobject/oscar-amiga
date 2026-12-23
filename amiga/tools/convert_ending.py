@@ -6,16 +6,16 @@ from the arcade ROMs and pack it into an LZSS-compressed Amiga OCS asset file
 
 Usage: convert_ending.py <romdir> <out.pak> [colours] [boot.state]
 
-Output format ('OEND', version 2, big-endian):
+Output format ('OEND', version 3, big-endian):
    0   4B  magic       ('OEND')
-   4   2B  version     (2)
+   4   2B  version     (3)
    6   2B  bpp         (4 or 5)
    8   2B  ntiles      (number of unique 16x16 sprite/text tiles)
   10   2B  nframes     (number of run-length-timed 25 fps keyframes)
   12   4B  raw_bytes   (uncompressed payload size)
   16   4B  comp_bytes  (LZSS compressed payload size, 0 = uncompressed)
   20   4B  anim_ofs    (byte offset of keyframe stream inside uncompressed payload)
-  24   4B  credits_ofs (byte offset of 14-page STAFF credits blob inside payload)
+  24   4B  credits_ofs (byte offset of 15-page STAFF credits blob inside payload)
   28   4B  bgm_ofs     (byte offset of 0x2F Ending BGM bytecode inside payload)
   32   2B  bgm_step_q8 (0x2F tempo step_q8 at 50 Hz VBL)
   34   6B  bgm_vofs[3] (uint16 offsets of Bass/Arp/Lead voices relative to bgm_ofs)
@@ -35,7 +35,7 @@ Output format ('OEND', version 2, big-endian):
                    uint8 y        (screen Y, 0..224)
                    uint16 tile_id (0..ntiles-1)
              - Credits (starting at credits_ofs):
-                 uint16 page_ofs[14] (byte offsets relative to credits_ofs)
+                 uint16 page_ofs[15] (byte offsets relative to credits_ofs)
                  per page: sequence of (col, row, grp, ascii..., 0), end with 0xFF
              - BGM 0x2F (starting at bgm_ofs):
                  3-voice bytecode compiled with extract_bgm's patch table
@@ -350,8 +350,9 @@ def downsample_to_25fps_rle(arcade_frames):
 
 
 def extract_staff_credits(romdir: str) -> bytes:
-    """Extract all 14 authentic STAFF credit pages from du11 ($ECDB..$F235).
-    Encoded as uint16 page_ofs[14] followed by per-page records:
+    """Extract all 14 authentic STAFF credit pages from du11 ($ECDB..$F235), plus
+    Page 14 (closing Amiga OCS conversion credit card).
+    Encoded as uint16 page_ofs[15] followed by per-page records:
       (uint8 col, uint8 row, uint8 grp, ascii bytes..., 0x00), terminated by 0xFF.
     Arcade text rows (1..30) are shifted by -1 to Amiga overlay rows (0..29)."""
     du11 = open(os.path.join(romdir, 'du11'), 'rb').read()
@@ -395,7 +396,20 @@ def extract_staff_credits(romdir: str) -> bytes:
         out.append(0xFF)
         pages_data.append(bytes(out))
 
-    table_size = 14 * 2
+    # Page 14: Closing Amiga OCS port credit card (mirrors Page 13, no STAFF header)
+    amiga_page = bytearray()
+    for col, row, grp, text in (
+        (9, 11, 1, b'AMIGA OCS PORT'),
+        (7, 15, 2, b'\x11 2026 NULLOBJECT'),
+        (5, 21, 2, b'THANK YOU FOR PLAYING!'),
+    ):
+        amiga_page.extend((col, row, grp))
+        amiga_page.extend(text)
+        amiga_page.append(0)
+    amiga_page.append(0xFF)
+    pages_data.append(bytes(amiga_page))
+
+    table_size = len(pages_data) * 2
     ofs_list = []
     body = bytearray()
     for pd in pages_data:
@@ -403,7 +417,7 @@ def extract_staff_credits(romdir: str) -> bytes:
         body.extend(pd)
     if len(body) & 1:
         body.append(0)
-    return struct.pack('>14H', *ofs_list) + bytes(body)
+    return struct.pack(f'>{len(pages_data)}H', *ofs_list) + bytes(body)
 
 
 def extract_ending_bgm(romdir: str) -> tuple[int, list[int], bytes]:
@@ -492,7 +506,7 @@ def main():
     if len(payload) & 1:
         payload.append(0)
 
-    # 4. 14-page STAFF credits extracted from du11 ($ECDB..$F235)
+    # 4. 15-page STAFF credits (14 authentic pages from du11 + Amiga port closing card)
     credits_ofs = len(payload)
     credits_blob = extract_staff_credits(romdir)
     payload.extend(credits_blob)
@@ -520,7 +534,7 @@ def main():
 
     head = b'OEND' + struct.pack(
         '>4H5I4H',
-        2,
+        3,
         bpp,
         len(dedup_tiles),
         len(rle_frames),

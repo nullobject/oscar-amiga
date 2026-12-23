@@ -26,7 +26,7 @@ extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t 
 #define TITLE_MAGIC 0x4F544954UL /* 'OTIT' */
 #define TITLE_VERSION 1
 #define ENDING_MAGIC 0x4F454E44UL /* 'OEND' */
-#define ENDING_VERSION 2
+#define ENDING_VERSION 3
 
 /* Crisp 32-colour arcade text palette (4 groups x 8 pens, pen 0 = black). */
 static const uint16_t overlay_pal[32] = {
@@ -279,11 +279,12 @@ void overlay_draw_hiscores(uint32_t session_hi_bcd, uint8_t session_hi_stage) {
 void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
   ov_begin();
   draw_labeled_score(3, "TOP ", hi_bcd, 1);
-  draw_border(7, 12, 0);
+  draw_border(7, 14, 0);
   draw_centered(9, "PSYCHO-NICS OSCAR", 1);
-  draw_centered(11, "1987 DATA EAST / OCS", 2);
-  if (blink) draw_centered(15, "PUSH FIRE OR SPACE TO START", 3);
-  draw_centered(19, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
+  draw_centered(11, "\x11 1987 DATA EAST CORPORATION", 2);
+  draw_centered(12, "\x11 2026 NULLOBJECT (AMIGA OCS)", 0);
+  if (blink) draw_centered(17, "PUSH FIRE OR SPACE TO START", 3);
+  draw_centered(21, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
   scene_flip();
 }
 
@@ -331,7 +332,7 @@ void overlay_draw_insert_disk(uint8_t disk_num) {
   scene_flip();
 }
 
-/* ---- Authentic Stage 8 Ending Cutscene + 14-page STAFF Credits (ending.pak) ---- */
+/* ---- Authentic Stage 8 Ending Cutscene + 15-page STAFF Credits (ending.pak) ---- */
 
 struct EndingHeader {
   uint32_t magic;
@@ -475,7 +476,7 @@ const uint8_t *overlay_ending_draw_frame(const struct EndingData *ed, const uint
 void overlay_draw_credits_page(const struct EndingData *ed, uint8_t page) {
   if (!ed->buf || page >= OVERLAY_CREDITS_PAGES) return;
   ov_scr = scene_overlay_begin();
-  if (page < OVERLAY_CREDITS_PAGES - 1) {
+  if (page < 13) {
     draw_str(13, 3, "STAFF", 0);
   }
   const uint8_t *base = ed->buf + ed->credits_ofs;

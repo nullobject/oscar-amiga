@@ -40,8 +40,8 @@ void overlay_draw_game_over(uint32_t score_bcd, uint32_t hi_bcd);
 /** Draws a full-screen "INSERT DISK X" prompt (for single-drive floppy play). */
 void overlay_draw_insert_disk(uint8_t disk_num);
 
-/* ---- Authentic Stage 8 Ending Cutscene (ending.pak) & 14-page STAFF Credits ---- */
-#define OVERLAY_CREDITS_PAGES 14
+/* ---- Authentic Stage 8 Ending Cutscene (ending.pak) & 15-page STAFF Credits ---- */
+#define OVERLAY_CREDITS_PAGES 15
 
 struct EndingData {
   uint8_t *buf;        /* temporary Chip RAM buffer (BG + tiles + keyframes + credits + 0x2F BGM) */
@@ -70,7 +70,7 @@ const uint8_t *overlay_ending_draw_frame(const struct EndingData *ed, const uint
                                          bool first_two, uint8_t *hold_out, uint8_t *sfx_out);
 
 /** Draws one page (0..OVERLAY_CREDITS_PAGES-1) of the authentic 1987 Data East STAFF roll
- *  from @p ed into the playfield back buffer and flips it. */
+ *  plus the closing Amiga port credit page from @p ed into the playfield back buffer and flips it. */
 void overlay_draw_credits_page(const struct EndingData *ed, uint8_t page);
 
 /** Updates the copper palette for the STAFF roll: shimmering metallic "STAFF" header

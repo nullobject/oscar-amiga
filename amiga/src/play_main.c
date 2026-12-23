@@ -25,9 +25,9 @@
  *   -DSHOW_TITLE       hold on authentic Title Screen (for screenshot capture)
  *   -DSHOW_HISCORES    hold on arcade High Score + Controls screen (for screenshot capture)
  *   -DSHOW_INTRO       hold on Stage 1 Intro screen (for screenshot capture)
- *   -DSHOW_ENDING      play authentic Stage 8 Ending cutscene + 14-page STAFF roll from boot
+ *   -DSHOW_ENDING      play authentic Stage 8 Ending cutscene + 15-page STAFF roll from boot
  *   -DSHOW_ENDING_FRAME=n  hold on ending cutscene keyframe n (for screenshot capture)
- *   -DSHOW_CREDITS=p   hold on fully-revealed STAFF credits page p (0..13, for screenshot capture)
+ *   -DSHOW_CREDITS=p   hold on fully-revealed STAFF credits page p (0..14, for screenshot capture)
  */
 #include <clib/exec_protos.h>
 #include <clib/graphics_protos.h>
@@ -77,7 +77,7 @@ static const uint8_t attract_stages[4] = { 1, 3, 5, 7 };
 #define ATTRACT_TITLE_VBLS   400   /* ~8 s on authentic arcade title artwork */
 #define ATTRACT_HISCORE_VBLS 300   /* ~6 s on high score & controls table */
 #define ATTRACT_MAX_TICKS    1500  /* ~30 s safety cap per attract demo */
-#define CREDITS_PAGE_VBLS    400   /* 8.0 s/page @ 50 Hz (14 pages + 13 s ending ~= 0x2F BGM) */
+#define CREDITS_PAGE_VBLS    375   /* 7.5 s/page @ 50 Hz (15 pages + 13 s ending ~= 0x2F BGM) */
 
 static uint32_t clock_lines;
 static uint16_t clock_last;
@@ -581,7 +581,7 @@ static bool run_ending_sequence(void) {
     }
 
     if (!want_quit && (*ciaa_pra & 0x40)) {
-      /* 14-page authentic 1987 Data East STAFF roll (0x2F BGM continues seamlessly!) */
+      /* 15-page STAFF roll (14 authentic 1987 Data East pages + Amiga port card; 0x2F BGM continues!) */
       uint16_t shimmer = 0;
       for (uint8_t page = 0; page < OVERLAY_CREDITS_PAGES && !want_quit && (*ciaa_pra & 0x40); page++) {
         /* Black out text groups before drawing the next page (keeps "STAFF" shimmering) */

@@ -125,8 +125,35 @@ def lzss_verify_inplace(comp: bytes, raw: bytes) -> bool:
     return bytes(buf) == raw
 
 
+def stamp_arcade_text(rgb: np.ndarray, m: Oscar, y0: int, col0: int,
+                      text: str, pal_rgb: np.ndarray, pal_grp: int = 0,
+                      shadow: bool = True) -> None:
+    """Stamp a string using the authentic arcade 8x8 text charset onto `rgb` (240x256x3)."""
+    for i, ch in enumerate(text):
+        code = ord(ch)
+        if code == 0x20:
+            continue
+        glyph = m.chars[code]
+        mask = glyph != 0
+        if not mask.any():
+            continue
+        x0 = (col0 + i) * 8
+        if x0 < 0 or x0 + 8 > rgb.shape[1] or y0 < 0 or y0 + 8 > rgb.shape[0]:
+            continue
+        # Copyright glyph 0x11 uses text palette group 1 (pen 7 = crisp white),
+        # matching the arcade title screen's own attribute byte.
+        grp = 1 if code == 0x11 else pal_grp
+        if shadow:
+            sy1 = min(y0 + 9, rgb.shape[0])
+            sx1 = min(x0 + 9, rgb.shape[1])
+            sm = mask[:sy1 - (y0 + 1), :sx1 - (x0 + 1)]
+            rgb[y0 + 1:sy1, x0 + 1:sx1][sm] = (0, 0, 0)
+        rgb[y0:y0 + 8, x0:x0 + 8][mask] = pal_rgb[256 + grp * 8 + glyph[mask].astype(np.int16)]
+
+
 def capture_arcade_title(romdir: str, boot_state: str | None) -> np.ndarray:
-    """Run the arcade ROM until the full 256x240 Psycho-Nics Oscar title screen is rendered."""
+    """Run the arcade ROM until the full 256x240 Psycho-Nics Oscar title screen is rendered,
+    then composite the Data East copyright and Amiga port credit cleanly at the bottom."""
     m = Oscar(romdir)
     if boot_state and os.path.exists(boot_state):
         m.restore(open(boot_state, 'rb').read())
@@ -137,13 +164,20 @@ def capture_arcade_title(romdir: str, boot_state: str | None) -> np.ndarray:
     for _ in range(max_frames):
         m.run_frame()
         # Title screen appears in attract mode (game_mode == 0) with 120 logo/fortress sprites;
-        # step 15 more frames so text_draw($0F) finishes drawing "DATA EAST / (C) 1987 DATA EAST CORPORATION".
+        # step 15 more frames so palettes and sprites settle cleanly.
         if m.ram[0x15] == 0:
             rgb, vis, raw, info = m.frame_rgb()
             if info['nspr'] >= 100 and len(info['cells']) >= 100:
                 for _ in range(15):
                     m.run_frame()
-                rgb, _, _, _ = m.frame_rgb()
+                # Capture logo/fortress artwork without the baked arcade text layer so we can
+                # shift Data East's credit up slightly and add the Amiga port credit cleanly.
+                rgb, _, _, _ = m.frame_rgb(layers=('bg', 'spr', 'fg'))
+                rgb = rgb.copy()
+                _, pal_rgb = m.palette()
+                stamp_arcade_text(rgb, m, 198, 11, 'DATA EAST', pal_rgb, pal_grp=0)
+                stamp_arcade_text(rgb, m, 211, 2, '\x11 1987 DATA EAST CORPORATION', pal_rgb, pal_grp=0)
+                stamp_arcade_text(rgb, m, 224, 2, '\x11 2026 NULLOBJECT (AMIGA OCS)', pal_rgb, pal_grp=0)
                 return rgb
     raise RuntimeError('Failed to capture arcade title screen frame')
 

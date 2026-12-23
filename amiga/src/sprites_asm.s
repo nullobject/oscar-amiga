@@ -1,9 +1,9 @@
 ; Fast 68000 live MXC06 sprite_ram -> Amiga bob translator + live HUD sync.
 ;
-; spr.lut v3 layout (built by amiga/tools/build_stage_sprites.py):
-;   0..4095:    uint16_t code_ofs[2048]     (16x16 cell entry index, or $FFFF)
-;   4096..6143: uint16_t tall_ofs[1024]     (h=2 16x32 tall bob entry index, or $FFFF)
-;   6144..8191: uint16_t wide_ofs[1024]     (paired h=2 32x32 wide bob entry index, or $FFFF)
+; spr.lut v4 layout (built by amiga/tools/build_stage_sprites.py):
+;   0..4095:    uint16_t code_ofs[2048]     (byte offset into entries[], or $FFFF)
+;   4096..6143: uint16_t tall_ofs[1024]     (byte offset into entries[], or $FFFF)
+;   6144..8191: uint16_t wide_ofs[1024]     (byte offset into wide_entries[], or $FFFF)
 ;   8192..8195: uint32_t wide_ents_byte_ofs (offset from spr_lut to wide_entries[])
 ;   8196..:     entries[], 4 bytes each:
 ;                 [0] key = bit7(last) | bit6(ty>>4) | (col<<2) | (fy<<1) | fx
@@ -17,6 +17,16 @@
 
 MAX_LIVE_BOBS   equ     128
 HUD_CELLS       equ     128
+
+; Decode 9-bit signed MXC06 coordinate in \1 -> (\2 - sign_ext9(\1 & $1FF))
+MXC_COORD       macro
+                and.w   #$01FF,\1
+                btst    #8,\1
+                beq.s   .mc\@
+                sub.w   #$0200,\1
+.mc\@:          neg.w   \1
+                add.w   #\2,\1
+                endm
 
         xref    _hud_put
         xref    _hud_colours
@@ -137,20 +147,34 @@ _sprites_build_live:
         move.w  2(a3),d3                ; c1 (left half)
 
 .w_lookup:
-        ; Look up wide_ofs[c0 >> 1] at 6144(a2)
+        ; Cull off-screen 32x32 pairs BEFORE wide_ofs / wide_entries lookup!
+        ; Decode x_left from right half's d2 (in d1): x_left = (240 - sign_ext9(d2_right)) - 16.
+        ; Using the right half avoids the 9-bit sign wrap at x_left = -16 (xraw = 256).
+        MXC_COORD d1,240-16             ; d1 = x_left
+        cmp.w   #256,d1
+        bge.w   .w_skip_pair
+        cmp.w   #-32,d1
+        ble.w   .w_skip_pair
+
+        move.w  d0,d2                   ; keep d0 intact for .try_fast_tall fallback!
+        MXC_COORD d2,240-16             ; d2 = py_top = y0 - 16
+        cmp.w   #248,d2
+        bge.w   .w_skip_pair
+        cmp.w   #-24,d2
+        ble.w   .w_skip_pair
+
+        cmp.w   #MAX_LIVE_BOBS,d6
+        bhs.w   .w_skip_pair
+
+        ; Look up wide_ofs[c0 >> 1] at 6144(a2) (direct byte offset into wide_entries[]!)
         and.w   #$07FE,d4
         add.w   #6144,d4
         moveq   #0,d5
-        move.w  (a2,d4.w),d5            ; widx
+        move.w  (a2,d4.w),d5            ; byte offset in wide_entries[]
         cmp.w   #$FFFF,d5
-        beq.w   .try_fast_tall
+        beq.w   .try_fast_tall_reload
 
-        ; Compute wide_entry pointer: a2 + 8192(a2).l + widx * 6
         and.w   #$07FE,d3               ; d3 = c1 (left half even code)
-        move.l  d5,d4
-        add.l   d4,d4                   ; *2
-        add.l   d4,d5                   ; *3
-        add.l   d5,d5                   ; *6
         add.l   8192(a2),d5             ; + wide_ents_byte_ofs
         lea     (a2,d5.l),a3            ; a3 = wide_entry ptr (6 bytes each)
 
@@ -166,6 +190,8 @@ _sprites_build_live:
         ; Scan wide_entries matching c1 (word) and (key & $3F) == want_key (or flip fallback)
         move.l  a4,-(sp)                ; save end_ptr
         suba.l  a4,a4                   ; best = NULL
+        move.b  d7,d5
+        and.b   #3,d5                   ; hoisted want flip bits
 .w_scan:
         cmp.w   (a3),d3                 ; c1 match?
         bne.s   .w_more
@@ -174,8 +200,6 @@ _sprites_build_live:
         cmp.b   d7,d4
         beq.s   .w_exact
         and.b   #3,d4
-        move.b  d7,d5
-        and.b   #3,d5
         cmp.b   d5,d4
         bne.s   .w_more
         move.l  a3,a4                   ; best = flip match
@@ -193,44 +217,12 @@ _sprites_build_live:
         move.l  (sp)+,a4                ; restore end_ptr immediately!
 
 .w_emit_a3:
-        ; Decode x_left from right half's d2 (in d1): x_left = (240 - sign_ext9(d2_right)) - 16.
-        ; Using the right half avoids the 9-bit sign wrap at x_left = -16 (xraw = 256) where the
-        ; left half wraps off-screen (+496) while the right half is still visible at x = 0..15.
-        move.w  d1,d2
-        and.w   #$01FF,d2
-        btst    #8,d2
-        beq.s   .wxpos
-        sub.w   #$0200,d2
-.wxpos:
-        neg.w   d2
-        add.w   #240-16,d2              ; d2 = x_left
-        cmp.w   #256,d2
-        bge.s   .w_skip_pair
-        cmp.w   #-32,d2
-        ble.s   .w_skip_pair
-
-        move.w  d0,d1
-        and.w   #$01FF,d1
-        btst    #8,d1
-        beq.s   .wypos
-        sub.w   #$0200,d1
-.wypos:
-        neg.w   d1
-        add.w   #240-16,d1              ; d1 = py_top = y0 - 16
-        cmp.w   #248,d1
-        bge.s   .w_skip_pair
-        cmp.w   #-24,d1
-        ble.s   .w_skip_pair
-
-        cmp.w   #MAX_LIVE_BOBS,d6
-        bhs.s   .w_skip_pair
-
-        ; Emit 32x32 bob from matched (a3): [2]=key, [3]=tx_ty, [4..5]=bid
+        ; Emit 32x32 bob from matched (a3): [2]=key, [3]=tx_ty, [4..5]=bid; d1=x_left, d2=py_top
         moveq   #0,d0
         move.b  3(a3),d0                ; tx_ty
         move.w  d0,d3
         lsr.w   #4,d3                   ; tx (0..15)
-        add.w   d2,d3                   ; + x_left
+        add.w   d1,d3                   ; + x_left
         add.w   a5,d3                   ; + cam_x
         move.w  d3,(a1)+                ; dst[0] = wx
 
@@ -239,7 +231,7 @@ _sprites_build_live:
         beq.s   .w_tylo
         add.w   #16,d0
 .w_tylo:
-        add.w   d1,d0                   ; + py_top
+        add.w   d2,d0                   ; + py_top
         add.w   a6,d0                   ; + base_y
         move.w  d0,(a1)+                ; dst[1] = wy
 
@@ -257,35 +249,25 @@ _sprites_build_live:
 
 .w_no_match:
         move.l  (sp)+,a4                ; restore end_ptr
+.try_fast_tall_reload:
+        move.w  4(a0),d2                ; restore d2 = spr[offs + 2]
 .try_fast_tall:
         ; Unpaired w=1, h=2 tall 16x32 bob fast path (zero stack spills!)
         move.w  2(a0),d4
         and.w   #$07FE,d4
         add.w   #4096,d4
         moveq   #0,d5
-        move.w  (a2,d4.w),d5            ; eidx = tall_ofs[code >> 1]
+        move.w  (a2,d4.w),d5            ; byte offset in entries[] = tall_ofs[code >> 1]
         cmp.w   #$FFFF,d5
         beq.w   .reload_a3_general      ; fallback to two 16x16 cells
 
-        and.w   #$01FF,d2
-        btst    #8,d2
-        beq.s   .ft_xp
-        sub.w   #$0200,d2
-.ft_xp:
-        neg.w   d2
-        add.w   #240,d2                 ; d2 = x0
+        MXC_COORD d2,240                ; d2 = x0
         cmp.w   #256,d2
         bge.s   .ft_skip
         cmp.w   #-16,d2
         ble.s   .ft_skip
 
-        and.w   #$01FF,d0
-        btst    #8,d0
-        beq.s   .ft_yp
-        sub.w   #$0200,d0
-.ft_yp:
-        neg.w   d0
-        add.w   #240-16,d0              ; d0 = py_top = y0 - 16
+        MXC_COORD d0,240-16             ; d0 = py_top = y0 - 16
         cmp.w   #248,d0
         bge.s   .ft_skip
         cmp.w   #-24,d0
@@ -295,8 +277,7 @@ _sprites_build_live:
         bhs.s   .ft_skip
 
         lea     8196(a2),a3
-        lsl.l   #2,d5
-        adda.l  d5,a3                   ; a3 = entry ptr
+        adda.l  d5,a3                   ; a3 = entry ptr (direct byte offset!)
         move.b  (a3),d4
         move.b  d4,d5
         and.b   #$3F,d5
@@ -356,25 +337,13 @@ _sprites_build_live:
 
 .fast_16x16:
         ; Fast path for w=1, h=1 (16x16): zero stack traffic!
-        and.w   #$01FF,d2
-        btst    #8,d2
-        beq.s   .f16_xp
-        sub.w   #$0200,d2
-.f16_xp:
-        neg.w   d2
-        add.w   #240,d2                 ; d2 = x0
+        MXC_COORD d2,240                ; d2 = x0
         cmp.w   #256,d2
         bge.s   .f16_next
         cmp.w   #-16,d2
         ble.s   .f16_next
 
-        and.w   #$01FF,d0
-        btst    #8,d0
-        beq.s   .f16_yp
-        sub.w   #$0200,d0
-.f16_yp:
-        neg.w   d0
-        add.w   #240,d0                 ; d0 = y0
+        MXC_COORD d0,240                ; d0 = y0
         cmp.w   #248,d0
         bge.s   .f16_next
         cmp.w   #-8,d0
@@ -384,14 +353,13 @@ _sprites_build_live:
         and.w   #$07FF,d4
         add.w   d4,d4
         moveq   #0,d5
-        move.w  (a2,d4.w),d5            ; eidx = code_ofs[cd]
+        move.w  (a2,d4.w),d5            ; byte offset in entries[] = code_ofs[cd]
         cmp.w   #$FFFF,d5
         beq.s   .f16_miss
         cmp.w   #MAX_LIVE_BOBS,d6
         bhs.s   .f16_next
 
-        lsl.l   #2,d5
-        adda.l  d5,a3                   ; a3 = entry ptr (restore 8196(a2) after!)
+        adda.l  d5,a3                   ; a3 = entry ptr (direct byte offset!)
         move.b  (a3),d4
         move.b  d4,d5
         and.b   #$3F,d5
@@ -455,24 +423,12 @@ _sprites_build_live:
 
 .decode_general:
         ; x0 = 240 - sign_ext9(d2 & $1FF) -> 6(sp)
-        and.w   #$01FF,d2
-        btst    #8,d2
-        beq.s   .xpos
-        sub.w   #$0200,d2
-.xpos:
-        neg.w   d2
-        add.w   #240,d2
+        MXC_COORD d2,240
         move.w  d2,6(sp)
 
         ; y0 = 240 - sign_ext9(d0 & $1FF) -> 4(sp)
         move.w  d0,d1
-        and.w   #$01FF,d1
-        btst    #8,d1
-        beq.s   .ypos
-        sub.w   #$0200,d1
-.ypos:
-        neg.w   d1
-        add.w   #240,d1
+        MXC_COORD d1,240
         move.w  d1,4(sp)
 
         ; h = 1 << ((d0 >> 11) & 3) -> 2(sp)
@@ -522,14 +478,15 @@ _sprites_build_live:
         cmp.w   #$FFFF,d5
         beq     .multi_y                ; fallback to two 16x16 cells
 
-        ; Lookup want_key in entries + (eidx << 2) for 16x32 tall bob
+        ; Lookup want_key in entries + d5 (direct byte offset) for 16x32 tall bob
         cmp.w   #MAX_LIVE_BOBS,d6
         bhs.w   .next_col
-        lsl.l   #2,d5
         move.l  a0,-(sp)                ; save spr ptr
         move.l  a4,-(sp)                ; save end_ptr (use a4 as best ptr)
         lea     (a3,d5.l),a0
         move.l  a0,a4                   ; best = e
+        move.b  d7,d4
+        and.b   #3,d4                   ; hoisted want flip bits
 .t_scan:
         move.b  (a0),d0                 ; k = e[0]
         move.b  d0,d2
@@ -537,13 +494,11 @@ _sprites_build_live:
         cmp.b   d7,d2
         beq.s   .t_exact
         and.b   #3,d2
-        move.b  d7,d0
-        and.b   #3,d0
-        cmp.b   d0,d2
+        cmp.b   d4,d2
         bne.s   .t_more
         move.l  a0,a4                   ; best = e (flip match)
 .t_more:
-        tst.b   (a0)                    ; bit 7 (last)?
+        tst.b   d0                      ; bit 7 (last)?
         bmi.s   .t_emit
         addq.l  #4,a0
         bra.s   .t_scan
@@ -617,12 +572,14 @@ _sprites_build_live:
         cmp.w   #MAX_LIVE_BOBS,d6
         bhs     .y_next
 
-        ; Scan entries at a3 + (eidx << 2)
-        lsl.l   #2,d2
+        ; Scan entries at a3 + d2 (direct byte offset)
         move.l  a0,-(sp)                ; save spr ptr
         move.l  a4,-(sp)                ; save end_ptr (use a4 as best ptr)
         lea     (a3,d2.l),a0
         move.l  a0,a4                   ; best = e
+        move.w  d3,-(sp)                ; save y_rem (d3) to hoist want flip bits
+        move.b  d7,d3
+        and.b   #3,d3
 .c_scan:
         move.b  (a0),d0                 ; k = e[0]
         move.b  d0,d2
@@ -630,19 +587,18 @@ _sprites_build_live:
         cmp.b   d7,d2
         beq.s   .c_exact
         and.b   #3,d2
-        move.b  d7,d0
-        and.b   #3,d0
-        cmp.b   d0,d2
+        cmp.b   d3,d2
         bne.s   .c_more
         move.l  a0,a4                   ; best = e (flip match)
 .c_more:
-        tst.b   (a0)                    ; bit 7 (last)?
+        tst.b   d0                      ; bit 7 (last)?
         bmi.s   .c_emit
         addq.l  #4,a0
         bra.s   .c_scan
 .c_exact:
         move.l  a0,a4
 .c_emit:
+        move.w  (sp)+,d3                ; restore y_rem
         ; Emit bob from best (a4): [1]=tx_ty, [2..3]=bid
         moveq   #0,d0
         move.b  1(a4),d0                ; tx_ty

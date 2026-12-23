@@ -24,8 +24,7 @@ uint16_t stage_bad_version, stage_want_version;
 
 #define PACK_MAGIC 0x4f534352 // 'OSCR'
 #define PACK_VERSION 2
-#define PACK_VERSION_LIVE 3
-#define PACK_VERSION_LIVE_LZ 4
+#define PACK_VERSION_LIVE_LZ 5 // live pack with byte-offset spr.lut v4 + baked front trailing row
 #define PACK_SECTIONS_MAX 10
 
 #if defined(LIVE_GAME)
@@ -113,24 +112,26 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
     return false;
   }
   bool head_ok = Read(file, &head, sizeof head) == sizeof head && head.magic == PACK_MAGIC;
-  bool ver_ok = head_ok && (head.version == PACK_VERSION || head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ);
+#if defined(LIVE_GAME)
+  bool is_live = true;
+  uint16_t want_ver = PACK_VERSION_LIVE_LZ;
+#else
+  bool is_live = false;
+  uint16_t want_ver = PACK_VERSION;
+#endif
+  bool ver_ok = head_ok && head.version == want_ver;
   if (head_ok && !ver_ok) {
     stage_bad_version = head.version;
-#if defined(LIVE_GAME)
-    stage_want_version = PACK_VERSION_LIVE_LZ;
-#else
-    stage_want_version = PACK_VERSION;
-#endif
+    stage_want_version = want_ver;
   }
   bool ok = ver_ok && head.bpp == NB_BPP && head.number == number;
-  bool is_live = (head.version == PACK_VERSION_LIVE || head.version == PACK_VERSION_LIVE_LZ);
   short n_any = is_live ? 7 : 5;
   short n_sec = is_live ? 10 : 8;
   if (ok) ok = Read(file, sizes, (LONG)(n_sec * 4)) == (LONG)(n_sec * 4);
-  if (ok && head.version == PACK_VERSION_LIVE_LZ) {
+  if (ok && is_live) {
     ok = Read(file, comp, 8) == 8;
   }
-  uint32_t front_pad = (uint32_t)head.w * 2;
+  uint32_t front_pad = (sizes[1] >= (uint32_t)head.w * (head.h + 1) * 2) ? 0 : (uint32_t)head.w * 2;
   if (ok) {
     uint32_t raw_any = 0;
     stage->chip_bytes = 0;
@@ -151,18 +152,24 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
       ok = Read(file, csrc, (LONG)comp[0]) == (LONG)comp[0];
       if (ok) {
         lzss_decompress(csrc, dst, raw_any);
-        /* Shift sections after stage.front forward by front_pad and zero the trailing row */
-        for (uint32_t k = post; k > 0; k--) dst[pre + front_pad + k - 1] = dst[pre + k - 1];
-        for (uint32_t k = 0; k < front_pad; k++) dst[pre + k] = 0;
+        if (front_pad) {
+          /* Legacy packs without baked trailing row: shift sections after stage.front */
+          for (uint32_t k = post; k > 0; k--) dst[pre + front_pad + k - 1] = dst[pre + k - 1];
+          for (uint32_t k = 0; k < front_pad; k++) dst[pre + k] = 0;
+        }
       }
     } else
 #endif
     if (ok) {
-      ok = Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
-           Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post;
-      if (ok) {
-        uint8_t *z = (uint8_t *)stage->any_mem + pre;
-        for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+      if (front_pad) {
+        ok = Read(file, stage->any_mem, (LONG)pre) == (LONG)pre &&
+             Read(file, (uint8_t *)stage->any_mem + pre + front_pad, (LONG)post) == (LONG)post;
+        if (ok) {
+          uint8_t *z = (uint8_t *)stage->any_mem + pre;
+          for (uint32_t k = 0; k < front_pad; k++) z[k] = 0;
+        }
+      } else {
+        ok = Read(file, stage->any_mem, (LONG)raw_any) == (LONG)raw_any;
       }
     }
 #if defined(LIVE_GAME)

@@ -132,14 +132,14 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                 dst = ami[ya:yb, xa:xb]
                 dst[sub != 0] = sub[sub != 0]
 
-        def lookup_list(idx, want):
-            i = idx; best = None
+        def lookup_list(bofs, want):
+            i = bofs; best = None
             while True:
-                k, txty, bid = struct.unpack('>BBH', entries[i * 4:(i + 1) * 4])
+                k, txty, bid = struct.unpack('>BBH', entries[i:i + 4])
                 if best is None or (k & 3) == (want & 3): best = (k, txty, bid)
                 if (k & 0x3F) == want: return (k, txty, bid)
                 if k & 0x80: return best
-                i += 1
+                i += 4
 
         offs = 0
         while offs < lim:
@@ -163,12 +163,12 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                     if wide_ofs[c0 >> 1] != 0xFFFF:
                         i = wide_ofs[c0 >> 1]; best = None
                         while True:
-                            wc1, k, txty, bid = struct.unpack('>HBBH', wentries[i * 6:(i + 1) * 6])
+                            wc1, k, txty, bid = struct.unpack('>HBBH', wentries[i:i + 6])
                             if wc1 == c1:
                                 if (k & 0x3F) == want: best = (k, txty, bid); break
                                 if (k & 3) == (want & 3): best = (k, txty, bid)
                             if k & 0x80: break
-                            i += 1
+                            i += 6
                         if best is not None:
                             k, txty, bid = best
                             tx = txty >> 4; ty = (txty & 15) + (16 if k & 0x40 else 0)
@@ -232,9 +232,11 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
     pak_path = os.path.join(build_dir, f'live{stage + 1}.pak')
     if os.path.exists(pak_path):
         pak = open(pak_path, 'rb').read(60)
-        _, _, _, pw, ph, _, pnf, pnb, _ = struct.unpack('>IHHHHHHHH', pak[:20])
+        _, pver, _, pw, ph, _, pnf, pnb, _ = struct.unpack('>IHHHHHHHH', pak[:20])
+        if pver != 5:
+            failures.append(f'Pack version mismatch: got v{pver}, expected v5 (run make live-assets)')
         psizes = struct.unpack('>10I', pak[20:60])
-        p_any = sum(psizes[:7]) + pw * 2
+        p_any = sum(psizes[:7]) + (0 if psizes[1] >= pw * (ph + 1) * 2 else pw * 2)
         p_chip = sum(psizes[7:])
         p_smem = (pnb + FLIP_SLOTS) * 16 + pnb * 2 + pnf * 9
         p_total = p_chip + p_any + p_smem + FLIP_POOL_BYTES
@@ -319,7 +321,7 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
             failures.append(f'player weapon {cd:04X}: missing')
             continue
         i = code_ofs[cd]
-        k, txty, bid = struct.unpack('>BBH', entries[i * 4:(i + 1) * 4])
+        k, txty, bid = struct.unpack('>BBH', entries[i:i + 4])
         col, fy, fx = (k >> 2) & 15, (k >> 1) & 1, k & 1
         t = m.sprites[cd]
         if fx: t = t[:, ::-1]
@@ -328,7 +330,10 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
         ami_q = np.zeros((16, 16), np.uint8)
         bm = decode_bob(bid)
         tx, ty = txty >> 4, txty & 15
-        ami_q[ty:ty + bm.shape[0], tx:tx + bm.shape[1]] = bm
+        cw = min(bm.shape[1], 16 - tx)
+        if cw < bm.shape[1] and bm[:, cw:].any():
+            failures.append(f'player weapon {cd:04X}: non-zero pixels past 16px edge!')
+        ami_q[ty:ty + bm.shape[0], tx:tx + cw] = bm[:, :cw]
         if not np.array_equal(ref_q, ami_q):
             failures.append(f'player weapon {cd:04X}: pixels differ from arcade!')
 

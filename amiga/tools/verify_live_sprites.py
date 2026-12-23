@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
 sys.path.insert(0, HERE)
 from oscar_emu import Oscar, W_RGB
 import annotate as A, dis6809 as D
-from build_stage_sprites import call_main_draw, stage_sky_pen
+from build_stage_sprites import call_main_draw
 from enemy_spec import ALL_SWEPT_TYPES, ENEMY_SHOTS, get_stage_types, iter_enemy_states
 
 HFLIP_BIT = 0x4000
@@ -46,8 +46,7 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
     entries = lut_data[8196:wide_byte_ofs]
     wentries = lut_data[wide_byte_ofs:]
 
-    # Build nearest-colour lookup matching build_stage_sprites.py (excluding Copper sky pen)
-    sky_pen = stage_sky_pen(stage, amiga, 32)
+    # Build nearest-colour lookup matching build_stage_sprites.py
     pal_raw = np.frombuffer(sp_res[stage]['pal'], '>u2').astype(np.int32) & 0xFFF
     amiga_rgb = np.array([[(c >> 8) * 17, ((c >> 4) & 15) * 17, (c & 15) * 17] for c in amiga[:32]], np.float32)
     wts = np.array([0.30, 0.59, 0.11], np.float32)
@@ -57,10 +56,7 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
         for p in range(1, 16):
             c12 = int(pal_raw[col * 16 + p])
             rgb = np.array([dac(c12 & 15), dac((c12 >> 4) & 15), dac((c12 >> 8) & 15)], np.float32)
-            dist = (((amiga_rgb[1:] - rgb) ** 2) * wts).sum(axis=1)
-            if sky_pen is not None:
-                dist[sky_pen - 1] = 1e30
-            pal_lut[col, p] = int(dist.argmin()) + 1
+            pal_lut[col, p] = int((((amiga_rgb[1:] - rgb) ** 2) * wts).sum(axis=1).argmin()) + 1
 
     bob_cache = {}
     def decode_bob(bid):

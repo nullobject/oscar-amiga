@@ -12,7 +12,7 @@
 # DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
 # DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
 # DEFS=-DNOPRI: wait for the blitter without giving it priority, for comparison.
-# DEFS=-DHUD_TOP_ONLY / -DHUD_BOTTOM: single 32px HUD strip above/below playfield (default: split top+bottom). DEFS=-DNOHUD: no HUD.
+# DEFS=-DNOHUD: no HUD (240-line playfield alone).
 # DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
 CONFIG = +kick13
 EXE = build/oscar

@@ -65,7 +65,6 @@ void copper_init(void) {
 #else
   const uint16_t hud_modulo = HUD_LINE_BYTES - FETCH_BYTES;
   const uint16_t hud_con0 = (HUD_BPP << 12) | 0x0200;
-#if defined(HUD_SPLIT)
   cop_hud = region(hud_modulo);
   move(0x100, hud_con0);
   wait(HUD_TOP + HUD_TOP_LINES);
@@ -78,29 +77,12 @@ void copper_init(void) {
   cop_hud_bot = region(hud_modulo);
   wait(HUD_BOT_TOP);
   move(0x100, hud_con0);
-#elif defined(HUD_BOTTOM)
-  cop_playfield = region(playfield_modulo);
-  move(0x100, playfield_con0);
-  wait(PLAYFIELD_TOP + PLAYFIELD_VISIBLE);
-  move(0x100, 0x0200); // no planes: the fetch of this line has not started yet
-  cop_hud = region(hud_modulo);
-  wait(HUD_TOP);
-  move(0x100, hud_con0);
-#else
-  cop_hud = region(hud_modulo);
-  move(0x100, hud_con0);
-  wait(HUD_TOP + HUD_LINES);
-  move(0x100, 0x0200);
-  cop_playfield = region(playfield_modulo);
-  wait(PLAYFIELD_TOP);
-  move(0x100, playfield_con0);
-#endif
 #endif
   *c++ = 0xffff;
   *c++ = 0xfffe;
 }
 
-#if defined(HUD_SPLIT)
+#if !defined(NOHUD)
 void copper_set_title_mode(bool on) {
   copper_title_mode = on;
   uint16_t top_end = on ? (uint16_t)(DISPLAY_TOP + DISPLAY_LINES - SCREEN_HEIGHT - HUD_GAP)

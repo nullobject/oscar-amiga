@@ -21,7 +21,6 @@
  *               a change of stage: n changes each way, to see that no memory is lost)
  *   -DFREEZE=n  stop on recorded frame n, odd (compare with build/refs/)
  *   -DLOOP_FIRST=n -DLOOP_END=m  play only recorded frames n (odd) up to m
- *   -DHUD_BOTTOM  the HUD strip below the playfield, not above it
  *   -DNOHUD     no HUD strip: the 240-line playfield alone
  *   -DOSINT     leave the system's interrupts running */
 #include <clib/exec_protos.h>

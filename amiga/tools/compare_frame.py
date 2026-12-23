@@ -1,4 +1,4 @@
-"""compare_frame.py <screenshot.png> <frame> <side_by_side_out.png> [split|top|bottom|none]
+"""compare_frame.py <screenshot.png> <frame> <side_by_side_out.png> [split|none]
 
 Compares a screenshot of the prototype frozen on a recorded frame (-DFREEZE=n)
 with that frame's reference: the playfield and the HUD strip(s), wherever the build

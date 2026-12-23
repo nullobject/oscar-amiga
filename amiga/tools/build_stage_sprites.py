@@ -32,6 +32,20 @@ from hudconv import HudRecorder
 from enemy_spec import ENEMY_SHOTS, get_stage_types, iter_enemy_states
 import numpy as np
 
+# Outdoor stages whose sky pen is modulated per-scanline by the Copper (src/copper.c)
+# must not be used by sprites/bobs (otherwise sprites would tint with the sky gradient).
+STAGE_SKY_OCS = {0: 0x9BE, 1: 0x9BE, 2: 0x87F, 4: 0x9BE}
+
+
+def stage_sky_pen(stage, amiga, ncol=32):
+    want = STAGE_SKY_OCS.get(stage)
+    if want is None:
+        return None
+    for idx_p in range(1, ncol):
+        if amiga[idx_p] == want:
+            return idx_p
+    return None
+
 def collect_sprbuf(m, cells_set, tall_set, wide_set, codes_by_col, counts=None):
     spr = np.frombuffer(m.sprbuf, '>u2')
     lim = int(m.ram[0x40]) << 2
@@ -128,6 +142,8 @@ def main():
     wts = np.array([0.30, 0.59, 0.11], np.float32)
     dac = lambda v: W_RGB[0] * (v & 1) + W_RGB[1] * ((v >> 1) & 1) + W_RGB[2] * ((v >> 2) & 1) + W_RGB[3] * ((v >> 3) & 1)
 
+    sky_pen = stage_sky_pen(stage, amiga, NCOL)
+
     # Load stage arcade sprite palette (entries 0..255) from stagepal.pkl
     sp_res = pickle.load(open(palpkl, 'rb'))
     pal_raw = np.frombuffer(sp_res[stage]['pal'], '>u2').astype(np.int32) & 0xFFF
@@ -135,7 +151,10 @@ def main():
     def nearest(c12):
         if c12 not in near_cache:
             rgb = np.array([dac(c12 & 15), dac((c12 >> 4) & 15), dac((c12 >> 8) & 15)], np.float32)
-            near_cache[c12] = int((((amiga_rgb[1:] - rgb) ** 2) * wts).sum(axis=1).argmin()) + 1
+            d = (((amiga_rgb[1:] - rgb) ** 2) * wts).sum(axis=1)
+            if sky_pen is not None:
+                d[sky_pen - 1] = 1e30
+            near_cache[c12] = int(d.argmin()) + 1
         return near_cache[c12]
 
     m = Oscar(romdir)

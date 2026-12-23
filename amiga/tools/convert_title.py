@@ -182,49 +182,17 @@ def capture_arcade_title(romdir: str, boot_state: str | None) -> np.ndarray:
     raise RuntimeError('Failed to capture arcade title screen frame')
 
 
-# Two adjacent sky pens (differing only in bitplane 0 so LZSS compression stays tight,
-# and valid in both 4bpp/16-colour and 5bpp/32-colour builds) ping-ponged by the Amiga
-# Copper list (src/copper.c) with a 4x4 Bayer dither baked into the sky pixels.
-TITLE_SKY_PEN_A = 14
-TITLE_SKY_PEN_B = 15
-TITLE_SKY_RGB = (143, 112, 255)  # Authentic arcade 0x87F purple sky
-
-# Must match title_sky_stops[] in amiga/src/copper.c (19 single-channel +/-1 OCS steps
-# from exact arcade 0x87F purple down to warm sunset horizon 0xFA9).
-TITLE_SKY_STOPS = (
-    (24,  0x87F),
-    (40,  0x87E),
-    (54,  0x97E),
-    (68,  0x96E),
-    (82,  0xA6E),
-    (96,  0xA6D),
-    (110, 0xB6D),
-    (124, 0xB6C),
-    (138, 0xC6C),
-    (150, 0xC7C),
-    (162, 0xC7B),
-    (174, 0xD7B),
-    (185, 0xD8B),
-    (195, 0xD8A),
-    (205, 0xE8A),
-    (214, 0xE9A),
-    (222, 0xF9A),
-    (229, 0xF99),
-    (235, 0xFA9),
-)
-
-BAYER_4X4 = np.array([
-    [ 0,  8,  2, 10],
-    [12,  4, 14,  6],
-    [ 3, 11,  1,  9],
-    [15,  7, 13,  5],
-], dtype=np.int32)
+# Authentic arcade 0x87F purple sky is isolated onto its own dedicated palette pen
+# (never shared with foreground art) so the Amiga Copper list (src/copper.c) can
+# render a smooth 1-pen feathered sunset gradient without tinting logo/fortress/text.
+TITLE_SKY_RGB = (143, 112, 255)
+TITLE_SKY_OCS4 = (8, 7, 15)
 
 
 def quantize_ocs(rgb: np.ndarray, ncol: int) -> tuple[np.ndarray, np.ndarray]:
     """Perceptually reduce the arcade title screen to `ncol` exact 12-bit OCS colors,
-    keeping index 0 = (0, 0, 0) for black borders/shadows and reserving adjacent pens
-    14 & 15 exclusively for the 2-pen ping-pong Copper + 4x4 Bayer sky gradient."""
+    keeping index 0 = (0, 0, 0) for black borders/shadows and isolating the arcade
+    0x87F purple sky onto its own dedicated pen for the Copper sunset gradient."""
     sky_mask = ((rgb[..., 0] == TITLE_SKY_RGB[0]) &
                 (rgb[..., 1] == TITLE_SKY_RGB[1]) &
                 (rgb[..., 2] == TITLE_SKY_RGB[2]))
@@ -235,7 +203,8 @@ def quantize_ocs(rgb: np.ndarray, ncol: int) -> tuple[np.ndarray, np.ndarray]:
 
     pool = [((int(c[0]), int(c[1]), int(c[2])), int(n))
             for c, n in zip(uniq, counts) if not (c[0] == 0 and c[1] == 0 and c[2] == 0)]
-    art_slots = [k for k in range(1, ncol) if k not in (TITLE_SKY_PEN_A, TITLE_SKY_PEN_B)]
+    sky_pen = ncol - 1
+    art_slots = list(range(1, sky_pen))
     want = len(art_slots)
 
     def dist2(a, b):
@@ -264,12 +233,9 @@ def quantize_ocs(rgb: np.ndarray, ncol: int) -> tuple[np.ndarray, np.ndarray]:
     pal4 = np.zeros((32, 3), dtype=np.int32)
     for slot, (c, _) in zip(art_slots, pool):
         pal4[slot] = c
-    # Initial Copper sky pair (rows 0..39 blend pen A -> pen B)
-    c0, c1 = TITLE_SKY_STOPS[0][1], TITLE_SKY_STOPS[1][1]
-    pal4[TITLE_SKY_PEN_A] = ((c0 >> 8) & 0xF, (c0 >> 4) & 0xF, c0 & 0xF)
-    pal4[TITLE_SKY_PEN_B] = ((c1 >> 8) & 0xF, (c1 >> 4) & 0xF, c1 & 0xF)
+    pal4[sky_pen] = TITLE_SKY_OCS4
 
-    # Map non-sky art pixels ONLY to pen 0 and art_slots (never to sky pens 14/15)
+    # Map non-sky art pixels ONLY to pen 0 and art_slots (never to sky_pen)
     valid_art_pens = np.array([0] + art_slots[:len(pool)], dtype=np.int32)
     valid_pal = pal4[valid_art_pens]
     u_arr = uniq[:, None, :]
@@ -283,28 +249,7 @@ def quantize_ocs(rgb: np.ndarray, ncol: int) -> tuple[np.ndarray, np.ndarray]:
     lut[key_u] = u_to_p.astype(np.uint8)
     keys = ocs4[..., 0] * 256 + ocs4[..., 1] * 16 + ocs4[..., 2]
     idx = lut[keys]
-
-    # Bake 4x4 Bayer ping-pong dither into sky pixels so the Copper updates only
-    # the currently-unused sky pen at each stop row (zero seam, 17 Copper moves).
-    h, w = idx.shape
-    xs = np.arange(w)
-    k = 0
-    for y in range(h):
-        while k + 1 < len(TITLE_SKY_STOPS) and y >= TITLE_SKY_STOPS[k + 1][0]:
-            k += 1
-        if y < TITLE_SKY_STOPS[0][0] or k + 1 >= len(TITLE_SKY_STOPS):
-            frac = 0.0
-        else:
-            y0 = TITLE_SKY_STOPS[k][0]
-            y1 = TITLE_SKY_STOPS[k + 1][0]
-            frac = (y - y0) / float(y1 - y0)
-        thresh = int(round(frac * 16.0))
-        use_next = BAYER_4X4[y & 3, xs & 3] < thresh
-        cur_pen = TITLE_SKY_PEN_A if (k & 1) == 0 else TITLE_SKY_PEN_B
-        nxt_pen = TITLE_SKY_PEN_B if (k & 1) == 0 else TITLE_SKY_PEN_A
-        row_sky = sky_mask[y]
-        idx[y, row_sky & (~use_next)] = cur_pen
-        idx[y, row_sky & use_next] = nxt_pen
+    idx[sky_mask] = sky_pen
 
     pal12 = np.array([(int(r) << 8) | (int(g) << 4) | int(b) for r, g, b in pal4], dtype=np.uint16)
     return idx, pal12

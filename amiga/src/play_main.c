@@ -341,6 +341,26 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   }
 }
 
+/* Configures the 1-pen feathered Copper sky gradient for outdoor stages (1, 2, 3, 5). */
+static void setup_stage_sky(uint8_t stage_num, const uint16_t *pal, int16_t cam_y) {
+  enum CopperSkyKind kind = COPPER_SKY_NONE;
+  uint16_t want_col = 0;
+  int16_t base_y = 0;
+  switch (stage_num) {
+    case 1: kind = COPPER_SKY_MIST;   want_col = 0x9be; base_y = 272; break;
+    case 2: kind = COPPER_SKY_DESERT; want_col = 0x9be; base_y = 16;  break;
+    case 3: kind = COPPER_SKY_SUNSET; want_col = 0x87f; base_y = 272; break;
+    case 5: kind = COPPER_SKY_MIST;   want_col = 0x9be; base_y = 16;  break;
+    default: copper_sky_off(); return;
+  }
+  uint8_t sky_pen = 0;
+  for (uint8_t i = 1; i < (1U << NB_BPP); i++) {
+    if (pal[i] == want_col) { sky_pen = i; break; }
+  }
+  copper_sky_set(kind, sky_pen, base_y);
+  copper_sky_update(cam_y);
+}
+
 static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attract,
                             struct StageChip *schip, uint32_t *flipped_out) {
   audio_stop();
@@ -441,6 +461,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
 
   int16_t cam_x = (int16_t)oscar_scroll_x;
   int16_t cam_y = (int16_t)(oscar_scroll_y + 8);
+  setup_stage_sky(stage_num, stage.pal, cam_y);
   for (short i = 0; i < 2; i++) {
     scene_begin(cam_x, cam_y);
     blit_wait();
@@ -1128,6 +1149,7 @@ int main(void) {
       }
     }
     scene_flip();
+    copper_sky_update(cam_y);
 #if !defined(NOHUD)
     hud_flip();
 #endif

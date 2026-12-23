@@ -52,7 +52,7 @@ static const uint8_t hi_areas[10] = { 4, 4, 4, 4, 3, 3, 3, 3, 3, 3 };
 static uint8_t *ov_scr;
 
 static void ov_begin(void) {
-  copper_set_title_sky(false);
+  copper_sky_off();
   ov_scr = scene_overlay_begin();
   copper_palette(overlay_pal);
 }
@@ -188,10 +188,18 @@ bool overlay_load_title(void) {
       }
     }
     copper_palette(pal);
+    uint8_t sky_pen = 0;
+    for (uint8_t i = 1; i < (1U << NB_BPP); i++) {
+      if (pal[i] == 0x87f) { sky_pen = i; break; }
+    }
 #if defined(NOHUD)
-    copper_set_title_sky(true);
+    copper_sky_set(COPPER_SKY_TITLE, sky_pen, 0);
+    copper_sky_update(0);
 #else
-    if (copper_title_mode) copper_set_title_sky(true);
+    if (copper_title_mode && sky_pen) {
+      copper_sky_set(COPPER_SKY_TITLE, sky_pen, 0);
+      copper_sky_update(0);
+    }
 #endif
     scene_flip();
   }

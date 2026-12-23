@@ -6,30 +6,53 @@
 #include "hud.h"
 #include "scene.h"
 
-#define COP_WORDS 312
-#define TITLE_SKY_WORDS 76
-#define TITLE_SKY_REG_A 0x19c /* COLOR14 */
-#define TITLE_SKY_REG_B 0x19e /* COLOR15 */
+#define COP_WORDS 544
+#define SKY_COP_WORDS 228 /* up to 54 feathered WAIT+MOVE pairs + line-255 wrap + COPJMP2/END */
 static __chip uint16_t list[COP_WORDS];
-static __chip uint16_t title_sky_list[TITLE_SKY_WORDS];
 uint16_t *cop_playfield, *cop_hud, *cop_hud_bot;
-static uint16_t *cop_pf_end;
+static uint16_t *cop_sky_start;
 bool copper_title_mode;
 
-/* 2-pen ping-pong sunset sky gradient for the 240-line title artwork (must match
- * TITLE_SKY_STOPS in tools/convert_title.py). At each stop row the active Bayer
- * pen reaches 100% coverage so the Copper silently loads the next OCS color into
- * the unused pen (alternating COLOR14 and COLOR15). */
-static const struct {
-  uint8_t row;
+struct SkyStop {
+  uint8_t y;
   uint16_t color;
-} title_sky_stops[17] = {
-  {  40, 0x97e }, {  54, 0x96e }, {  68, 0xa6e }, {  82, 0xa6d },
-  {  96, 0xb6d }, { 110, 0xb6c }, { 124, 0xc6c }, { 138, 0xc7c },
-  { 150, 0xc7b }, { 162, 0xd7b }, { 174, 0xd8b }, { 185, 0xd8a },
-  { 195, 0xe8a }, { 205, 0xe9a }, { 214, 0xf9a }, { 222, 0xf99 },
-  { 229, 0xfa9 }
 };
+
+/* Every sky gradient starts at the authentic arcade sky colour at the top and fades
+ * smoothly via single-channel +/-1 OCS steps (with 1-line A/B feathering at each edge). */
+static const struct SkyStop sky_title_stops[19] = {
+  {   0, 0x87f }, {  40, 0x87e }, {  54, 0x97e }, {  68, 0x96e },
+  {  82, 0xa6e }, {  96, 0xa6d }, { 110, 0xb6d }, { 124, 0xb6c },
+  { 138, 0xc6c }, { 150, 0xc7c }, { 162, 0xc7b }, { 174, 0xd7b },
+  { 185, 0xd8b }, { 195, 0xd8a }, { 205, 0xe8a }, { 214, 0xe9a },
+  { 222, 0xf9a }, { 229, 0xf99 }, { 235, 0xfa9 }
+};
+
+static const struct SkyStop sky_sunset_stops[19] = {
+  {   0, 0x87f }, {  24, 0x87e }, {  38, 0x97e }, {  52, 0x96e },
+  {  66, 0xa6e }, {  80, 0xa6d }, {  94, 0xb6d }, { 108, 0xb6c },
+  { 122, 0xc6c }, { 134, 0xc7c }, { 146, 0xc7b }, { 158, 0xd7b },
+  { 169, 0xd8b }, { 179, 0xd8a }, { 189, 0xe8a }, { 198, 0xe9a },
+  { 205, 0xf9a }, { 211, 0xf99 }, { 216, 0xfa9 }
+};
+
+static const struct SkyStop sky_mist_stops[11] = {
+  {   0, 0x9be }, {  26, 0x9ce }, {  42, 0xace }, {  58, 0xade },
+  {  74, 0xbde }, {  90, 0xbdf }, { 104, 0xcdf }, { 118, 0xcef },
+  { 132, 0xdef }, { 146, 0xdff }, { 160, 0xeff }
+};
+
+static const struct SkyStop sky_desert_stops[14] = {
+  {   0, 0x9be }, {  28, 0xabe }, {  44, 0xace }, {  60, 0xbce },
+  {  76, 0xbcd }, {  90, 0xccd }, { 104, 0xcdd }, { 118, 0xddd },
+  { 130, 0xddc }, { 142, 0xedc }, { 154, 0xeec }, { 166, 0xfec },
+  { 176, 0xfeb }, { 186, 0xfdb }
+};
+
+static enum CopperSkyKind sky_kind;
+static uint8_t sky_pen;
+static int16_t sky_base_cam_y;
+static int16_t sky_last_delta;
 
 static uint16_t *c;
 static bool past_255; // the copper has already waited beyond line 255
@@ -66,23 +89,99 @@ void copper_palette(const uint16_t *palette) {
   for (short i = 0; i < 32; i++, p += 2) *p = palette[i];
 }
 
-void copper_init(void) {
-  /* Build the secondary Copper list for the title screen's 2-pen sunset gradient. */
-  c = title_sky_list;
-  past_255 = false;
-  for (short i = 0; i < (short)(sizeof title_sky_stops / sizeof title_sky_stops[0]); i++) {
-    wait((uint16_t)(TITLE_PLAYFIELD_TOP + title_sky_stops[i].row));
-    move((i & 1) ? TITLE_SKY_REG_B : TITLE_SKY_REG_A, title_sky_stops[i].color);
-  }
+static void sky_emit_tail(void) {
+#if defined(NOHUD)
   *c++ = 0xffff;
   *c++ = 0xfffe;
+#else
+  if (copper_title_mode) {
+    *c++ = 0xffff;
+    *c++ = 0xfffe;
+  } else {
+    if (!past_255) {
+      *c++ = 0xffdf;
+      *c++ = 0xfffe;
+    }
+    move(0x08a, 0); /* COPJMP2 -> cop_bot_hud_wait (past line 255) */
+  }
+#endif
+}
 
+void copper_sky_off(void) {
+  sky_kind = COPPER_SKY_NONE;
+  sky_pen = 0;
+  sky_last_delta = 0x7fff;
+  c = cop_sky_start;
+  past_255 = false;
+  sky_emit_tail();
+}
+
+void copper_sky_set(enum CopperSkyKind kind, uint8_t pen, int16_t base_cam_y) {
+  if (kind == COPPER_SKY_NONE || pen == 0 || pen >= 32) {
+    copper_sky_off();
+    return;
+  }
+  sky_kind = kind;
+  sky_pen = pen;
+  sky_base_cam_y = base_cam_y;
+  sky_last_delta = 0x7fff;
+}
+
+static void sky_event(int16_t ey, uint16_t col, int16_t vis_limit, uint16_t pf_top,
+                      uint16_t sky_reg, uint16_t *top_col) {
+  if (ey <= 0) {
+    *top_col = col;
+  } else if (ey < vis_limit) {
+    wait((uint16_t)(pf_top + ey));
+    move(sky_reg, col);
+  }
+}
+
+void copper_sky_update(int16_t cam_y) {
+  if (sky_kind == COPPER_SKY_NONE) return;
+  int16_t delta = (sky_kind == COPPER_SKY_TITLE) ? 0 : (int16_t)((sky_base_cam_y - cam_y) >> 2);
+  if (delta == sky_last_delta) return;
+  sky_last_delta = delta;
+
+  const struct SkyStop *stops = NULL;
+  short nstops = 0;
+  switch (sky_kind) {
+    case COPPER_SKY_TITLE:  stops = sky_title_stops;  nstops = 19; break;
+    case COPPER_SKY_MIST:   stops = sky_mist_stops;   nstops = 11; break;
+    case COPPER_SKY_DESERT: stops = sky_desert_stops; nstops = 14; break;
+    case COPPER_SKY_SUNSET: stops = sky_sunset_stops; nstops = 19; break;
+    default: return;
+  }
+
+  uint16_t pf_top = copper_title_mode ? TITLE_PLAYFIELD_TOP : PLAYFIELD_TOP;
+  int16_t vis_limit = copper_title_mode ? SCREEN_HEIGHT : (PLAYFIELD_VISIBLE - 1);
+  uint16_t sky_reg = (uint16_t)(0x180 + sky_pen * 2);
+  uint16_t top_col = stops[0].color;
+
+  c = cop_sky_start;
+  past_255 = false;
+  for (short i = 1; i < nstops; i++) {
+    int16_t sy = (int16_t)stops[i].y + delta;
+    uint16_t c_prev = stops[i - 1].color;
+    uint16_t c_next = stops[i].color;
+    /* 1-line A/B feathering across each band boundary: (sy-1: B, sy: A, sy+1: B) */
+    sky_event((int16_t)(sy - 1), c_next, vis_limit, pf_top, sky_reg, &top_col);
+    sky_event(sy,                c_prev, vis_limit, pf_top, sky_reg, &top_col);
+    sky_event((int16_t)(sy + 1), c_next, vis_limit, pf_top, sky_reg, &top_col);
+  }
+  sky_emit_tail();
+  cop_playfield[REGION_COLOR + sky_pen * 2] = top_col;
+}
+
+void copper_init(void) {
   c = list;
   past_255 = false;
   copper_title_mode = false;
-  uint32_t sky_ptr = (uint32_t)title_sky_list;
-  move(0x084, (uint16_t)(sky_ptr >> 16)); /* COP2LCH */
-  move(0x086, (uint16_t)sky_ptr);         /* COP2LCL */
+#if !defined(NOHUD)
+  uint16_t *cop2_patch = c;
+  move(0x084, 0); /* COP2LCH (patched below -> cop_bot_hud_wait) */
+  move(0x086, 0); /* COP2LCL */
+#endif
   move(0x08e, (uint16_t)((DISPLAY_TOP << 8) | DIW_LEFT));
   move(0x090, (uint16_t)(((DISPLAY_BOTTOM & 0xff) << 8) | ((DIW_LEFT + SCREEN_WIDTH) & 0xff)));
   move(0x092, DDFSTRT_VALUE);
@@ -95,7 +194,8 @@ void copper_init(void) {
 #if defined(NOHUD)
   cop_playfield = region(playfield_modulo);
   move(0x100, playfield_con0);
-  cop_pf_end = c;
+  cop_sky_start = c;
+  c += SKY_COP_WORDS;
 #else
   const uint16_t hud_modulo = HUD_LINE_BYTES - FETCH_BYTES;
   const uint16_t hud_con0 = (HUD_BPP << 12) | 0x0200;
@@ -106,7 +206,14 @@ void copper_init(void) {
   cop_playfield = region(playfield_modulo);
   wait(PLAYFIELD_TOP);
   move(0x100, playfield_con0);
-  cop_pf_end = c;
+  cop_sky_start = c;
+  c += SKY_COP_WORDS;
+
+  /* Bottom HUD entry point jumped to by COPJMP2 from cop_sky_start (already past line 255). */
+  uint32_t bot_ptr = (uint32_t)c;
+  cop2_patch[1] = (uint16_t)(bot_ptr >> 16);
+  cop2_patch[3] = (uint16_t)bot_ptr;
+  past_255 = true;
   wait(PLAYFIELD_TOP + PLAYFIELD_VISIBLE);
   move(0x100, 0x0200);
   cop_hud_bot = region(hud_modulo);
@@ -115,18 +222,7 @@ void copper_init(void) {
 #endif
   *c++ = 0xffff;
   *c++ = 0xfffe;
-}
-
-void copper_set_title_sky(bool on) {
-  if (on) {
-    *(volatile uint32_t *)cop_pf_end = 0x008a0000UL; /* MOVE COPJMP2, 0 -> title_sky_list */
-  } else {
-#if defined(NOHUD)
-    *(volatile uint32_t *)cop_pf_end = 0xfffffffeUL;
-#else
-    *(volatile uint32_t *)cop_pf_end = copper_title_mode ? 0xfffffffeUL : 0xffdffffeUL;
-#endif
-  }
+  copper_sky_off();
 }
 
 #if !defined(NOHUD)
@@ -137,7 +233,7 @@ void copper_set_title_mode(bool on) {
   /* Relative to cop_playfield: -4 is wait(top_end), +90 is wait(pf_top). */
   cop_playfield[-4] = (uint16_t)(((top_end & 0xff) << 8) | 0x01);
   cop_playfield[90] = (uint16_t)((((top_end + HUD_GAP) & 0xff) << 8) | 0x01);
-  copper_set_title_sky(false);
+  copper_sky_off();
 }
 #endif
 

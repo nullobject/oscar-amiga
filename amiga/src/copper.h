@@ -72,19 +72,34 @@ extern uint16_t *cop_hud;       // the top HUD strip (NULL with -DNOHUD)
 extern uint16_t *cop_hud_bot;   // the bottom HUD strip (NULL with -DNOHUD)
 extern bool copper_title_mode;  // true while copper list is in full 240-line title layout
 
+enum CopperSkyKind {
+  COPPER_SKY_NONE = 0,
+  COPPER_SKY_TITLE,  /* 240-line title screen: 0x87F purple -> 0xFA9 warm sunset */
+  COPPER_SKY_MIST,   /* Stages 1 & 5: 0x9BE sky blue -> 0xEFF sunlit mist */
+  COPPER_SKY_DESERT, /* Stage 2: 0x9BE sky blue -> 0xFDB warm desert horizon */
+  COPPER_SKY_SUNSET  /* Stage 3: 0x87F purple -> 0xFA9 warm sunset */
+};
+
 /** Builds the list. Every colour starts black. */
 void copper_init(void);
 #if defined(NOHUD)
-#define copper_set_title_mode(on) do {} while (0)
+#define copper_set_title_mode(on) do { copper_sky_off(); } while (0)
 #else
 /** Switches between gameplay layout (16 top + 220 playfield + 16 bottom)
  *  and full-height title layout (14 top + 240 playfield, no bottom strip) within 44..299.
- *  Always disables the title sky gradient; call copper_set_title_sky(true) after if desired. */
+ *  Always disables any active Copper sky gradient. */
 void copper_set_title_mode(bool on);
 #endif
-/** Enables or disables the 2-pen ping-pong Copper sunset sky gradient (COLOR14/COLOR15)
- *  for the 240-line title screen artwork. */
-void copper_set_title_sky(bool on);
+/** Configures a 1-pen feathered Copper sky gradient on palette pen @p pen (1..31),
+ *  anchored at camera Y @p base_cam_y (for subtle vertical parallax). Call
+ *  copper_sky_update() after copper_palette() to populate the Copper instructions. */
+void copper_sky_set(enum CopperSkyKind kind, uint8_t pen, int16_t base_cam_y);
+/** Rebuilds the inline Copper sky gradient for @p cam_y (no-op if unchanged or disabled).
+ *  Call at SYNC_LINE (after the playfield has finished drawing) or with raster DMA off. */
+void copper_sky_update(int16_t cam_y);
+/** Disables the Copper sky gradient (instant COPJMP2 skip to bottom HUD in gameplay,
+ *  or clean list end in 240-line mode). */
+void copper_sky_off(void);
 /** Sets the playfield's 32 colours. */
 void copper_palette(const uint16_t *palette);
 /** The list, for COP1LC. */

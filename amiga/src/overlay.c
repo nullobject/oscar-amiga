@@ -5,14 +5,18 @@
 #include <clib/dos_protos.h>
 #include <clib/exec_protos.h>
 #include <exec/memory.h>
+#include <hardware/custom.h>
+#include <hardware/dmabits.h>
 #include <libraries/dos.h>
 #include <libraries/dosextens.h>
 
+#include "blit.h"
 #include "copper.h"
 #include "hud.h"
 #include "hudfont.h"
 #include "scene.h"
 
+extern struct Custom custom;
 extern const uint8_t hud_font[];
 #if defined(LIVE_GAME)
 extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint32_t dst_len);
@@ -21,6 +25,8 @@ extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t 
 #define BUF_STRIDE (BUF_WORDS * 2)
 #define TITLE_MAGIC 0x4F544954UL /* 'OTIT' */
 #define TITLE_VERSION 1
+#define ENDING_MAGIC 0x4F454E44UL /* 'OEND' */
+#define ENDING_VERSION 2
 
 /* Crisp 32-colour arcade text palette (4 groups x 8 pens, pen 0 = black). */
 static const uint16_t overlay_pal[32] = {
@@ -125,6 +131,18 @@ struct TitleHeader {
   uint32_t comp_bytes;
 };
 
+#if defined(LIVE_GAME)
+static BPTR open_pak_file(const char *const *paths) {
+  struct Process *pr = (struct Process *)FindTask(NULL);
+  APTR old_win = pr ? pr->pr_WindowPtr : NULL;
+  if (pr) pr->pr_WindowPtr = (APTR)-1;
+  BPTR file = 0;
+  for (uint8_t i = 0; i < 4 && !file; i++) file = Open((STRPTR)paths[i], MODE_OLDFILE);
+  if (pr) pr->pr_WindowPtr = old_win;
+  return file;
+}
+#endif
+
 bool overlay_load_title(void) {
 #if !defined(LIVE_GAME)
   return false;
@@ -132,12 +150,7 @@ bool overlay_load_title(void) {
   static const char *const paths[4] = {
     "title.pak", "df1:title.pak", "Oscar1:title.pak", "Oscar2:title.pak"
   };
-  struct Process *pr = (struct Process *)FindTask(NULL);
-  APTR old_win = pr ? pr->pr_WindowPtr : NULL;
-  if (pr) pr->pr_WindowPtr = (APTR)-1;
-  BPTR file = 0;
-  for (uint8_t i = 0; i < 4 && !file; i++) file = Open((STRPTR)paths[i], MODE_OLDFILE);
-  if (pr) pr->pr_WindowPtr = old_win;
+  BPTR file = open_pak_file(paths);
   if (!file) return false;
 
   struct TitleHeader head;
@@ -316,4 +329,199 @@ void overlay_draw_insert_disk(uint8_t disk_num) {
   draw_glyph(18, 13, (uint8_t)('0' + disk_num), 3);
   draw_centered(15, "PRESS FIRE WHEN READY", 0);
   scene_flip();
+}
+
+/* ---- Authentic Stage 8 Ending Cutscene + 14-page STAFF Credits (ending.pak) ---- */
+
+struct EndingHeader {
+  uint32_t magic;
+  uint16_t version, bpp, ntiles, nframes;
+  uint32_t raw_bytes, comp_bytes, anim_ofs, credits_ofs, bgm_ofs;
+  uint16_t bgm_step_q8, bgm_vofs[3];
+};
+
+bool overlay_ending_load(struct EndingData *ed) {
+  ed->buf = NULL;
+  ed->alloc_size = 0;
+  ed->ntiles = 0;
+  ed->nframes = 0;
+  ed->anim_ofs = 0;
+  ed->credits_ofs = 0;
+  ed->bgm_ofs = 0;
+#if !defined(LIVE_GAME)
+  return false;
+#else
+  static const char *const paths[4] = {
+    "ending.pak", "df1:ending.pak", "Oscar2:ending.pak", "Oscar1:ending.pak"
+  };
+  BPTR file = open_pak_file(paths);
+  if (!file) return false;
+
+  struct EndingHeader head;
+  uint32_t min_bg = (uint32_t)SCREEN_HEIGHT * NB_BPP * 32;
+  bool ok = (Read(file, &head, sizeof head) == sizeof head) &&
+            head.magic == ENDING_MAGIC && head.version == ENDING_VERSION &&
+            head.bpp == NB_BPP && head.nframes > 0 &&
+            head.raw_bytes > min_bg && head.anim_ofs >= min_bg &&
+            head.credits_ofs > head.anim_ofs && head.bgm_ofs > head.credits_ofs &&
+            head.bgm_ofs < head.raw_bytes &&
+            head.comp_bytes < head.raw_bytes &&
+            (Read(file, ed->pal, sizeof ed->pal) == sizeof ed->pal);
+
+  /* +4 bytes safety tail for 2-word Blitter reads on the last tile row */
+  uint32_t alloc_sz = ok ? (head.raw_bytes + 4UL) : 0UL;
+  uint8_t *buf = ok ? (uint8_t *)AllocMem(alloc_sz, MEMF_CHIP) : NULL;
+  if (!buf) ok = false;
+  if (ok) {
+    uint32_t rd = head.comp_bytes ? head.comp_bytes : head.raw_bytes;
+    uint8_t *dst = buf + (head.raw_bytes - rd);
+    ok = (Read(file, dst, (LONG)rd) == (LONG)rd);
+    if (ok && head.comp_bytes) lzss_decompress(dst, buf, head.raw_bytes);
+  }
+  Close(file);
+
+  if (ok) {
+    ed->buf = buf;
+    ed->alloc_size = alloc_sz;
+    ed->ntiles = head.ntiles;
+    ed->nframes = head.nframes;
+    ed->anim_ofs = head.anim_ofs;
+    ed->credits_ofs = head.credits_ofs;
+    ed->bgm_ofs = head.bgm_ofs;
+    ed->bgm_step_q8 = head.bgm_step_q8;
+    ed->bgm_vofs[0] = head.bgm_vofs[0];
+    ed->bgm_vofs[1] = head.bgm_vofs[1];
+    ed->bgm_vofs[2] = head.bgm_vofs[2];
+    return true;
+  }
+  if (buf) FreeMem(buf, alloc_sz);
+  return false;
+#endif
+}
+
+void overlay_ending_free(struct EndingData *ed) {
+  if (ed->buf && ed->alloc_size) {
+    FreeMem(ed->buf, ed->alloc_size);
+  }
+  ed->buf = NULL;
+  ed->alloc_size = 0;
+  ed->ntiles = 0;
+  ed->nframes = 0;
+  ed->anim_ofs = 0;
+  ed->credits_ofs = 0;
+  ed->bgm_ofs = 0;
+}
+
+const uint8_t *overlay_ending_draw_frame(const struct EndingData *ed, const uint8_t *kf,
+                                         bool first_two, uint8_t *hold_out, uint8_t *sfx_out) {
+  uint8_t *dst = first_two ? scene_overlay_begin() : scene_overlay_noclear();
+
+  /* Blit clean 256x240 valley BG in two OCS-safe halves (120 * 5 = 600 <= 1024 rows) */
+  const uint32_t half_src = (uint32_t)(SCREEN_HEIGHT / 2) * NB_BPP * 32;
+  const uint32_t half_dst = (uint32_t)(SCREEN_HEIGHT / 2) * SCENE_LINE_BYTES;
+  blit_copy(ed->buf, dst, 0, BUF_STRIDE - 32, 16, (SCREEN_HEIGHT / 2) * NB_BPP);
+  blit_copy(ed->buf + half_src, dst + half_dst, 0, BUF_STRIDE - 32, 16, (SCREEN_HEIGHT / 2) * NB_BPP);
+
+  uint8_t hold = kf[0];
+  uint8_t sfx = kf[1];
+  uint8_t ncells = kf[2];
+  kf += 4;
+  if (hold_out) *hold_out = hold;
+  if (sfx_out) *sfx_out = sfx;
+
+  uint8_t *tiles_base = ed->buf + (uint32_t)SCREEN_HEIGHT * NB_BPP * 32;
+  const uint16_t tile_stride = (uint16_t)((NB_BPP + 1) * 32);
+
+  /* Cookie-cut each 16x16 masked tile via Blitter (minterm 0xCA: A=mask, B=tile, C=bg, D=dst) */
+  for (uint8_t i = 0; i < ncells; i++) {
+    uint8_t x = kf[0];
+    uint8_t y = kf[1];
+    uint16_t tid = (uint16_t)(((uint16_t)kf[2] << 8) | kf[3]);
+    kf += 4;
+    if (tid >= ed->ntiles || y > (SCREEN_HEIGHT - 16)) continue;
+
+    uint8_t *tile = tiles_base + (uint32_t)tid * tile_stride;
+    uint8_t *msk = tile;
+    uint8_t *img = tile + 32;
+    uint8_t *db = dst + (uint32_t)y * SCENE_LINE_BYTES + ((uint16_t)(x >> 4) << 1);
+    uint16_t shift = (uint16_t)(x & 15);
+    uint16_t con0 = (uint16_t)(0x0FCAU | (shift << 12));
+    uint16_t con1 = (uint16_t)(shift << 12);
+
+    for (uint8_t p = 0; p < NB_BPP; p++) {
+      BLIT_WAIT_INLINE();
+      custom.bltcon0 = con0;
+      custom.bltcon1 = con1;
+      custom.bltafwm = 0xFFFF;
+      custom.bltalwm = 0x0000;
+      custom.bltapt = (APTR)msk;
+      custom.bltbpt = (APTR)(img + ((uint16_t)p << 5));
+      custom.bltcpt = (APTR)(db + (uint16_t)p * BUF_STRIDE);
+      custom.bltdpt = (APTR)(db + (uint16_t)p * BUF_STRIDE);
+      custom.bltamod = (uint16_t)(int16_t)-2;
+      custom.bltbmod = (uint16_t)(int16_t)-2;
+      custom.bltcmod = SCENE_LINE_BYTES - 4;
+      custom.bltdmod = SCENE_LINE_BYTES - 4;
+      custom.bltsize = (16 << 6) | 2;
+    }
+  }
+
+  blit_wait();
+  custom.bltafwm = 0xFFFF;
+  custom.bltalwm = 0xFFFF;
+  return kf;
+}
+
+void overlay_draw_credits_page(const struct EndingData *ed, uint8_t page) {
+  if (!ed->buf || page >= OVERLAY_CREDITS_PAGES) return;
+  ov_scr = scene_overlay_begin();
+  if (page < OVERLAY_CREDITS_PAGES - 1) {
+    draw_str(13, 3, "STAFF", 0);
+  }
+  const uint8_t *base = ed->buf + ed->credits_ofs;
+  const uint16_t ofs = (uint16_t)(((uint16_t)base[page * 2] << 8) | base[page * 2 + 1]);
+  const uint8_t *p = base + ofs;
+  while (*p != 0xFF) {
+    uint8_t col = *p++;
+    uint8_t row = *p++;
+    uint8_t grp = *p++;
+#if NB_BPP < 5
+    if (grp >= 2) grp = 1;
+#endif
+    draw_str(col, row, (const char *)p, grp);
+    while (*p++) continue;
+  }
+  scene_flip();
+}
+
+static uint16_t staff_fade_col(uint16_t step, uint16_t lo, bool is_name) {
+  if (step < lo) return 0x000;
+  uint16_t k = (uint16_t)(step - lo);
+  if (k >= 16) return is_name ? 0x99F : 0xFFF;
+  if (is_name) {
+    if (k < 4) return 0xFFF;
+    return (k < 10) ? (uint16_t)(k * 0x111U) : (uint16_t)(0x990U | k);
+  }
+  return k ? (uint16_t)(k * 0x111U) : 0xFFF;
+}
+
+void overlay_credits_palette(uint16_t step, uint8_t shimmer_phase) {
+  /* Exact arcade shimmer cycle for "STAFF" (du11 $1930..$1957) */
+  static const uint16_t staff_hdr[7] = {
+    0xAAA, 0xCCC, 0xEEE, 0xFFF, 0xEEE, 0xCCC, 0xAAA
+  };
+  uint16_t pal[32];
+  for (uint8_t i = 0; i < 32; i++) pal[i] = 0x000;
+
+  uint8_t ph = (uint8_t)(shimmer_phase % 7);
+  uint16_t s2 = (step >= 64) ? (uint16_t)(step - 64) : 0;
+  for (uint8_t i = 0; i < 7; i++) {
+    uint8_t idx = (uint8_t)(i + ph);
+    if (idx >= 7) idx = (uint8_t)(idx - 7);
+    pal[1 + i] = staff_hdr[idx];
+    uint16_t lo = (uint16_t)((i + 1) << 4);
+    pal[9 + i] = staff_fade_col(step, lo, false);
+    pal[17 + i] = staff_fade_col(s2, lo, true);
+  }
+  copper_palette(pal);
 }

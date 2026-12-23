@@ -32,6 +32,11 @@ bool audio_toggle_mute(void);
 /** Triggers an Oscar $3D80 sound command (0x01-0x03 control, 0x04-0x28 SFX, 0x29-0x32 BGM). */
 void audio_play(uint8_t sound_id);
 
+/** Plays an externally loaded 3-voice BGM bytecode blob (e.g. 0x2F from ending.pak)
+ *  using the resident OPL wavetable patches. Caller must call audio_stop() before
+ *  freeing @p blob. */
+void audio_play_ext_bgm(const uint8_t *blob, uint16_t step_q8, const uint16_t voice_ofs[3]);
+
 /** 50 Hz VBlank tick called from the Level-3 VERTB ISR (game_rt.s). */
 void audio_update_vbl(void);
 

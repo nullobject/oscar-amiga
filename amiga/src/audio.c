@@ -104,6 +104,8 @@ struct BgmVoice {
 
 static int8_t bgm_cur = -1;
 static uint16_t bgm_acc;
+static uint16_t bgm_step_q8;
+static const uint8_t *bgm_active_blob = bgm_blob;
 static struct BgmVoice bgm_v[3];
 
 /* Maps Paula channel v (0=AUD0 Lead, 1=AUD1 Bass, 2=AUD2 Arp) -> BgmSong.voice_ofs[] index (0=Bass, 1=Arp, 2=Lead) */
@@ -123,6 +125,7 @@ static void bgm_silence_hw(void) {
 
 static void bgm_stop(void) {
   bgm_cur = -1;
+  bgm_active_blob = bgm_blob;
   for (uint8_t v = 0; v < 3; v++) {
     bgm_v[v].done = 1;
     bgm_v[v].note = 0;
@@ -131,21 +134,14 @@ static void bgm_stop(void) {
   bgm_silence_hw();
 }
 
-static void bgm_start_cmd(uint8_t cmd) {
-  int8_t idx = -1;
-  for (uint8_t i = 0; i < BGM_SONG_COUNT; i++) {
-    if (bgm_songs[i].cmd == cmd) {
-      idx = (int8_t)i;
-      break;
-    }
-  }
-  if (idx < 0) return;
-
+static void bgm_start_voices(const uint8_t *blob, uint16_t step_q8, const uint16_t vofs[3], int8_t idx) {
   custom.adkcon = 0x00FF; /* ensure all Paula audio AM/FM modulation bits are cleared */
+  bgm_active_blob = blob;
+  bgm_step_q8 = step_q8;
   bgm_cur = idx;
   bgm_acc = 256;
   for (uint8_t v = 0; v < 3; v++) {
-    bgm_v[v].base = bgm_songs[idx].voice_ofs[bgm_song_voice[v]];
+    bgm_v[v].base = vofs[bgm_song_voice[v]];
     bgm_v[v].pos = 0;
     bgm_v[v].lp_sp = 0;
     bgm_v[v].rem = 0;
@@ -160,6 +156,25 @@ static void bgm_start_cmd(uint8_t cmd) {
   audio_triggers++;
 }
 
+static void bgm_start_cmd(uint8_t cmd) {
+  int8_t idx = -1;
+  for (uint8_t i = 0; i < BGM_SONG_COUNT; i++) {
+    if (bgm_songs[i].cmd == cmd) {
+      idx = (int8_t)i;
+      break;
+    }
+  }
+  if (idx < 0) return;
+  bgm_start_voices(bgm_blob, bgm_songs[idx].step_q8, bgm_songs[idx].voice_ofs, idx);
+}
+
+void audio_play_ext_bgm(const uint8_t *blob, uint16_t step_q8, const uint16_t voice_ofs[3]) {
+  if (!blob) return;
+  audio_lock();
+  bgm_start_voices(blob, step_q8, voice_ofs, 0);
+  audio_unlock();
+}
+
 static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
   struct BgmVoice *bv = &bgm_v[v];
   if (bv->done) return;
@@ -169,7 +184,7 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
   uint8_t guard = 0;
   while (bv->rem <= 0 && guard < 16) {
     guard++;
-    uint8_t op = bgm_blob[bv->base + bv->pos++];
+    uint8_t op = bgm_active_blob[bv->base + bv->pos++];
     if (op == 0xFF) {
       bv->done = 1;
       bv->note = 0;
@@ -177,14 +192,14 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
       return;
     }
     if (op == 0xFE) {
-      uint8_t hi = bgm_blob[bv->base + bv->pos++];
-      uint8_t lo = bgm_blob[bv->base + bv->pos++];
+      uint8_t hi = bgm_active_blob[bv->base + bv->pos++];
+      uint8_t lo = bgm_active_blob[bv->base + bv->pos++];
       bv->pos = (uint16_t)(((uint16_t)hi << 8) | lo);
       bv->lp_sp = 0;
       continue;
     }
     if (op == 0xFB) {
-      uint8_t pid = bgm_blob[bv->base + bv->pos++];
+      uint8_t pid = bgm_active_blob[bv->base + bv->pos++];
       if (pid < BGM_PATCH_COUNT) {
         bv->patch = pid;
         bv->atk_ticks = bgm_patches[pid].atk_pics;
@@ -192,7 +207,7 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
       continue;
     }
     if (op == 0xFC) {
-      uint8_t cnt = bgm_blob[bv->base + bv->pos++];
+      uint8_t cnt = bgm_active_blob[bv->base + bv->pos++];
       if (bv->lp_sp < 4) {
         bv->lp_pos[bv->lp_sp] = bv->pos;
         bv->lp_cnt[bv->lp_sp] = cnt;
@@ -211,7 +226,7 @@ static void bgm_voice_advance(uint8_t v, uint8_t subticks) {
       }
       continue;
     }
-    uint8_t dur = bgm_blob[bv->base + bv->pos++];
+    uint8_t dur = bgm_active_blob[bv->base + bv->pos++];
     bv->note = op;
     bv->age = 0;
     bv->stage = 0;
@@ -514,7 +529,7 @@ void audio_update_vbl(void) {
     for (uint8_t v = 0; v < 3; v++) {
       if (!bgm_v[v].done && bgm_v[v].age < 255) bgm_v[v].age++;
     }
-    bgm_acc = (uint16_t)(bgm_acc + bgm_songs[bgm_cur].step_q8);
+    bgm_acc = (uint16_t)(bgm_acc + bgm_step_q8);
     uint8_t sub = (uint8_t)(bgm_acc >> 8);
     bgm_acc &= 0xFF;
     if (sub > 0) {

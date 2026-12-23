@@ -165,8 +165,8 @@ static uint16_t column_rows;   // plane rows of a column that are kept up: all o
 static int32_t map_row_bytes;  // from a map cell to the one below
 static void *stage_mem; // bob_info (+ flip cache slots), flip_slot[], front_ptrs, and a byte per front id
 static uint32_t stage_mem_bytes;
-#define FLIP_POOL_BYTES (16U * 1024U)
-#define FLIP_SLOTS 36
+#define FLIP_POOL_BYTES (12U * 1024U)
+#define FLIP_SLOTS 32
 struct FlipSlot {
   int16_t owner;  // src bob id, or -1
   uint16_t off;   // byte offset inside flip_pool
@@ -710,12 +710,9 @@ void scene_flip(void) {
   back ^= 1;
 }
 
-uint8_t *scene_overlay_begin(void) {
+uint8_t *scene_overlay_noclear(void) {
   blit_wait();
   struct Buf *b = &bufs[back];
-  uint32_t *p = (uint32_t *)buf_addr(b, 0, -1);
-  uint32_t longs = ((uint32_t)SCREEN_HEIGHT * SCENE_LINE_BYTES) >> 2;
-  for (uint32_t i = 0; i < longs; i++) p[i] = 0;
   view_col = -1;
   view_line = 0;
   view_fine = 0;
@@ -726,4 +723,13 @@ uint8_t *scene_overlay_begin(void) {
   b->col_pend = -1;
   b->rect_top = b->rects;
   return buf_addr(b, 0, 0);
+}
+
+uint8_t *scene_overlay_begin(void) {
+  uint8_t *cell0 = scene_overlay_noclear();
+  struct Buf *b = &bufs[back];
+  uint32_t *p = (uint32_t *)buf_addr(b, 0, -1);
+  uint32_t longs = ((uint32_t)SCREEN_HEIGHT * SCENE_LINE_BYTES) >> 2;
+  for (uint32_t i = 0; i < longs; i++) p[i] = 0;
+  return cell0;
 }

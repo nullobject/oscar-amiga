@@ -126,7 +126,14 @@ static void sky_event(int16_t ey, uint16_t col, int16_t vis_limit, uint16_t pf_t
 
 void copper_sky_update(int16_t cam_y) {
   if (sky_kind == COPPER_SKY_NONE) return;
-  int16_t delta = (sky_kind == COPPER_SKY_TITLE) ? 0 : (int16_t)((sky_base_cam_y - cam_y) >> 2);
+  /* Stage 3's floating fortresses have purple-blended thruster plumes at world_y 210..237,
+   * so lock its sky gradient 1:1 to world Y (always staying above the boosters as the
+   * camera descends into the canyon). Other stages use gentle quarter-speed parallax. */
+  int16_t delta = 0;
+  if (sky_kind == COPPER_SKY_SUNSET)
+    delta = (int16_t)(sky_base_cam_y - cam_y);
+  else if (sky_kind != COPPER_SKY_TITLE)
+    delta = (int16_t)((sky_base_cam_y - cam_y) >> 2);
   if (delta == sky_last_delta) return;
   sky_last_delta = delta;
 

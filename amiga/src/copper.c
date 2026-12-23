@@ -18,22 +18,22 @@ struct SkyStop {
   uint16_t color;
 };
 
-/* CIE-Lab optimized 7-step gradients across the top 2/3 of the viewport, holding
- * the exact original arcade sky colour solid across the bottom 1/3 so thruster
+/* CIE-Lab optimized 7-step gradients across the top half of the viewport, holding
+ * the exact original arcade sky colour solid across the lower half so thruster
  * exhausts, distant mountains, and lower scenery blend natively. */
 static const struct SkyStop sky_title_stops[8] = {
-  {   0, 0xe89 }, {  23, 0xe8a }, {  46, 0xd8b }, {  69, 0xc7b },
-  {  91, 0xb7c }, { 114, 0xa7d }, { 137, 0x97e }, { 160, 0x87f }
+  {   0, 0xe89 }, {  17, 0xe8a }, {  34, 0xd8b }, {  51, 0xc7b },
+  {  69, 0xb7c }, {  86, 0xa7d }, { 103, 0x97e }, { 120, 0x87f }
 };
 
 static const struct SkyStop sky_sunset_stops[8] = {
-  {   0, 0xe89 }, {  21, 0xe8a }, {  42, 0xd8b }, {  63, 0xc7b },
-  {  83, 0xb7c }, { 104, 0xa7d }, { 125, 0x97e }, { 146, 0x87f }
+  {   0, 0xe89 }, {  16, 0xe8a }, {  31, 0xd8b }, {  47, 0xc7b },
+  {  63, 0xb7c }, {  79, 0xa7d }, {  94, 0x97e }, { 110, 0x87f }
 };
 
 static const struct SkyStop sky_blue_stops[8] = {
-  {   0, 0x4bd }, {  21, 0x5bd }, {  41, 0x6bd }, {  62, 0x7bd },
-  {  82, 0x6be }, { 103, 0x7be }, { 123, 0x8be }, { 144, 0x9be }
+  {   0, 0x4bd }, {  16, 0x5bd }, {  31, 0x6bd }, {  47, 0x7bd },
+  {  63, 0x6be }, {  79, 0x7be }, {  94, 0x8be }, { 110, 0x9be }
 };
 
 static enum CopperSkyKind sky_kind;

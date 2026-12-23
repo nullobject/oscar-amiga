@@ -27,6 +27,7 @@
         xdef    _oscar_sub_boot
         xdef    _oscar_run_frame
         xdef    _oscar_init_1p
+        xdef    _oscar_init_attract_stage
         xdef    _oscar_stage_vars_init_c
         xdef    _oscar_stage_advance_c
         xdef    _oscar_apply_bank
@@ -334,24 +335,43 @@ _oscar_run_frame:
 
 ; Initialize a 1-player Stage 1 game from scratch (sub boot + clear_all + game_init + stage_vars_init)
 _oscar_init_1p:
+        moveq   #-1,d0                  ; negative = 1P Stage 1 ($80 game_mode)
+        ; fall through into shared boot/init
+
+; Initialize an arcade attract-mode demo for stage_idx in d0.b (0, 2, 4, or 6 -> Stages 1, 3, 5, 7),
+; or 1P Stage 1 when d0.b < 0.
+_oscar_init_attract_stage:
         movem.l d2-d7/a2-a6,-(sp)
+        move.w  d0,-(sp)
         lea     _oscar_ram,a4
-        ; clear 16KB virtual RAM
         move.l  a4,a0
         move.w  #4096-1,d2
 .clr:   clr.l   (a0)+
         dbra    d2,.clr
-        ; sub boot copies stage_records, demo_script, shared_tables into shared RAM
         bsr     _load_sub_bases
         jsr     _oscar_s_boot_copy
-        ; main boot setup
         clr.b   _oscar_bank
         bsr     _load_main_bases
         lea     $0EFF(a4),a3
         move.w  #$0E7F,d5
         jsr     _oscar_m_clear_all
+        move.w  (sp),d0
+        tst.b   d0
+        bmi.s   .init_1p
+        clr.b   $15(a4)                 ; game_mode = 0 (attract mode, bit 7 clear)
+        clr.b   $0C(a4)                 ; credits = 0
+        bra.s   .init_go
+.init_1p:
         move.b  #$80,$15(a4)            ; game_mode = playing 1P
+.init_go:
         jsr     _oscar_m_game_init
+        move.w  (sp)+,d0
+        tst.b   d0
+        bmi.s   .init_vars
+        move.b  d0,$7F(a4)              ; stage (0, 2, 4, 6)
+        add.b   d0,d0
+        move.b  d0,$80(a4)              ; area = stage * 2 (0, 4, 8, 12)
+.init_vars:
         jsr     _oscar_m_stage_vars_init
         movem.l (sp)+,d2-d7/a2-a6
         rts

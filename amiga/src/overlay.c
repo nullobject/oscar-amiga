@@ -1,49 +1,61 @@
-/* Full-screen arcade text overlays using existing playfield buffers & hud_font (0 B extra Chip RAM). */
+/* Full-screen arcade screens & overlays using existing playfield buffers & hud_font
+ * (0 bytes permanent extra Chip RAM). */
 #include "overlay.h"
 
+#include <clib/dos_protos.h>
+#include <clib/exec_protos.h>
+#include <exec/memory.h>
+#include <libraries/dos.h>
+#include <libraries/dosextens.h>
+
 #include "copper.h"
+#include "hud.h"
 #include "hudfont.h"
 #include "scene.h"
 
 extern const uint8_t hud_font[];
+#if defined(LIVE_GAME)
+extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint32_t dst_len);
+#endif
 
 #define BUF_STRIDE (BUF_WORDS * 2)
+#define TITLE_MAGIC 0x4F544954UL /* 'OTIT' */
+#define TITLE_VERSION 1
 
-/* Crisp 32-colour arcade text palette (4 groups x 8 pens, pen 0 = black):
- *   Group 0 (0..7):   White / Cyan / Steel Blue (main text & instructions)
- *   Group 1 (8..15):  Gold / Orange / Red       (headers & titles)
- *   Group 2 (16..23): Bright Green / Lime       (stage badges & highlights)
- *   Group 3 (24..31): Yellow / Magenta / White  (prompts & score) */
+/* Crisp 32-colour arcade text palette (4 groups x 8 pens, pen 0 = black). */
 static const uint16_t overlay_pal[32] = {
-  /* Group 0: white/cyan */
   0x000, 0xEEE, 0x8DF, 0x49F, 0x26C, 0xBDF, 0x99A, 0xFFF,
-  /* Group 1: gold/red */
   0x000, 0xFC0, 0xF80, 0xE30, 0xB00, 0xFE6, 0xD60, 0xFF8,
-  /* Group 2: green/lime */
   0x000, 0x6F6, 0x2D4, 0x0A2, 0x072, 0xBF8, 0x4C6, 0xEFE,
-  /* Group 3: yellow/magenta/white */
   0x000, 0xFF0, 0xF6C, 0xC2A, 0x818, 0xFFF, 0xFA0, 0xFFE
 };
 
 static const char *const stage_names[8] = {
-  "OUTER ZONE",
-  "CANYON BASE",
-  "REACTOR CORE",
-  "ARMORED BRIDGE",
-  "CAVERN LIFTS",
-  "TOWER ASCENT",
-  "FORTRESS SHAFT",
-  "FINAL CITADEL"
+  "OUTER ZONE", "CANYON BASE", "REACTOR CORE", "ARMORED BRIDGE",
+  "CAVERN LIFTS", "TOWER ASCENT", "FORTRESS SHAFT", "FINAL CITADEL"
 };
 
+/* Default Data East 1987 arcade high score table (du10 $8002). */
+static const uint32_t hi_scores[10] = {
+  0x006809UL, 0x006800UL, 0x006502UL, 0x006309UL, 0x006010UL,
+  0x005980UL, 0x005800UL, 0x005670UL, 0x005590UL, 0x005200UL
+};
+static const char hi_names[] = "SAKIMANOMTAKKAWTSUKADADAMATSIN";
+static const uint8_t hi_areas[10] = { 4, 4, 4, 4, 3, 3, 3, 3, 3, 3 };
+
+static uint8_t *ov_scr;
+
+static void ov_begin(void) {
+  ov_scr = scene_overlay_begin();
+  copper_palette(overlay_pal);
+}
+
 /* Draw one 8x8 hud_font glyph at tile (col 0..31, row 0..29) in colour group (0..3). */
-static void draw_glyph(uint8_t *scr, uint8_t col, uint8_t row, uint8_t ch, uint8_t grp) {
-  if (col >= 32 || row >= 30 || ch == ' ') return;
-  uint16_t idx = (uint16_t)ch;
-  if (idx >= HUD_CHARS) return;
-  const uint8_t *g = hud_font + ((uint32_t)idx << 5);
+static void draw_glyph(uint8_t col, uint8_t row, uint8_t ch, uint8_t grp) {
+  if (col >= 32 || row >= 30 || ch == ' ' || ch >= HUD_CHARS) return;
+  const uint8_t *g = hud_font + ((uint32_t)ch << 5);
   const uint8_t *msk = g + 24;
-  uint8_t *dst = scr + (uint32_t)row * 8 * SCENE_LINE_BYTES + col;
+  uint8_t *dst = ov_scr + (uint32_t)row * (8 * SCENE_LINE_BYTES) + col;
   uint8_t p3_on = (uint8_t)(grp & 1);
   uint8_t p4_on = (uint8_t)((grp >> 1) & 1);
   for (uint8_t y = 0; y < 8; y++) {
@@ -62,171 +74,240 @@ static void draw_glyph(uint8_t *scr, uint8_t col, uint8_t row, uint8_t ch, uint8
   }
 }
 
-static void draw_str(uint8_t *scr, uint8_t col, uint8_t row, const char *s, uint8_t grp) {
-  while (*s && col < 32) {
-    draw_glyph(scr, col++, row, (uint8_t)*s++, grp);
-  }
+static void draw_str(uint8_t col, uint8_t row, const char *s, uint8_t grp) {
+  while (*s && col < 32) draw_glyph(col++, row, (uint8_t)*s++, grp);
 }
 
-static void draw_centered(uint8_t *scr, uint8_t row, const char *s, uint8_t grp) {
+static void draw_centered(uint8_t row, const char *s, uint8_t grp) {
   uint8_t len = 0;
   while (s[len]) len++;
-  uint8_t col = (len < 32) ? (uint8_t)((32 - len) >> 1) : 0;
-  draw_str(scr, col, row, s, grp);
+  draw_str(len < 32 ? (uint8_t)((32 - len) >> 1) : 0, row, s, grp);
 }
 
 static void format_bcd6(char *buf, uint32_t bcd) {
   static const char hex[] = "0123456789ABCDEF";
-  buf[0] = hex[(bcd >> 20) & 15];
-  buf[1] = hex[(bcd >> 16) & 15];
-  buf[2] = hex[(bcd >> 12) & 15];
-  buf[3] = hex[(bcd >> 8) & 15];
-  buf[4] = hex[(bcd >> 4) & 15];
-  buf[5] = hex[bcd & 15];
+  for (int8_t i = 5; i >= 0; i--) {
+    buf[i] = hex[bcd & 15];
+    bcd >>= 4;
+  }
   buf[6] = '0'; /* Oscar displays scores x10 (7 digits with trailing 0) */
   buf[7] = '\0';
 }
 
-static void draw_border(uint8_t *scr, uint8_t r0, uint8_t r1, uint8_t grp) {
+static void draw_border(uint8_t r0, uint8_t r1, uint8_t grp) {
   for (uint8_t c = 2; c < 30; c++) {
-    draw_glyph(scr, c, r0, '-', grp);
-    draw_glyph(scr, c, r1, '-', grp);
+    draw_glyph(c, r0, '-', grp);
+    draw_glyph(c, r1, '-', grp);
   }
 }
 
-void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
-  uint8_t *scr = scene_overlay_begin();
-  copper_palette(overlay_pal);
+static void draw_labeled_score(uint8_t row, const char *label, uint32_t bcd, uint8_t grp) {
+  char line[20];
+  uint8_t n = 0;
+  while (label[n]) { line[n] = label[n]; n++; }
+  format_bcd6(line + n, bcd);
+  draw_centered(row, line, grp);
+}
 
-  char line[32];
+#if !defined(NOHUD)
+static void hud_put_str(uint8_t col, uint8_t row, const char *s, uint8_t grp) {
+  uint16_t attr = (uint16_t)((uint16_t)grp << 14);
+  while (*s && col < HUD_COLS) {
+    uint8_t ch = (uint8_t)*s++;
+    hud_put((uint16_t)HUD_CELL(col++, row), ch == ' ' ? 0 : (uint16_t)(attr | ch));
+  }
+}
+#endif
+
+struct TitleHeader {
+  uint32_t magic;
+  uint16_t version, bpp, w, h;
+  uint32_t comp_bytes;
+};
+
+bool overlay_load_title(void) {
+#if !defined(LIVE_GAME)
+  return false;
+#else
+  static const char *const paths[4] = {
+    "title.pak", "df1:title.pak", "Oscar1:title.pak", "Oscar2:title.pak"
+  };
+  struct Process *pr = (struct Process *)FindTask(NULL);
+  APTR old_win = pr ? pr->pr_WindowPtr : NULL;
+  if (pr) pr->pr_WindowPtr = (APTR)-1;
+  BPTR file = 0;
+  for (uint8_t i = 0; i < 4 && !file; i++) file = Open((STRPTR)paths[i], MODE_OLDFILE);
+  if (pr) pr->pr_WindowPtr = old_win;
+  if (!file) return false;
+
+  struct TitleHeader head;
+  uint16_t pal[32];
+  uint32_t raw_bytes = (uint32_t)SCREEN_HEIGHT * NB_BPP * 32;
+  bool ok = (Read(file, &head, sizeof head) == sizeof head) &&
+            head.magic == TITLE_MAGIC && head.version == TITLE_VERSION &&
+            head.bpp == NB_BPP && head.w == SCREEN_WIDTH && head.h == SCREEN_HEIGHT &&
+            head.comp_bytes < raw_bytes &&
+            (Read(file, pal, sizeof pal) == sizeof pal);
+
+  uint8_t *buf = ok ? (uint8_t *)AllocMem(raw_bytes, MEMF_PUBLIC) : NULL;
+  if (!buf) ok = false;
+  if (ok) {
+    uint32_t rd = head.comp_bytes ? head.comp_bytes : raw_bytes;
+    uint8_t *dst = buf + (raw_bytes - rd);
+    ok = (Read(file, dst, (LONG)rd) == (LONG)rd);
+    if (ok && head.comp_bytes) lzss_decompress(dst, buf, raw_bytes);
+  }
+  Close(file);
+
+  if (ok) {
+    uint8_t *row_dst = scene_overlay_begin();
+    const uint16_t *src = (const uint16_t *)buf;
+    for (uint16_t y = 0; y < SCREEN_HEIGHT; y++, row_dst += SCENE_LINE_BYTES) {
+      uint8_t *pl = row_dst;
+      for (uint8_t p = 0; p < NB_BPP; p++, pl += BUF_STRIDE) {
+        uint16_t *d = (uint16_t *)pl;
+        for (uint8_t w = 0; w < 16; w++) *d++ = *src++;
+      }
+    }
+    copper_palette(pal);
+    scene_flip();
+  }
+  if (buf) FreeMem(buf, raw_bytes);
+  return ok;
+#endif
+}
+
+void overlay_hud_title(uint32_t hi_bcd, uint8_t blink) {
+#if !defined(NOHUD)
+  for (uint16_t i = 1; i < 32; i++) hud_colour(i, overlay_pal[i]);
+  hud_clear();
   char sc[8];
   format_bcd6(sc, hi_bcd);
-  /* "TOP 0068090" */
-  line[0] = 'T'; line[1] = 'O'; line[2] = 'P'; line[3] = ' ';
-  for (uint8_t i = 0; i < 8; i++) line[4 + i] = sc[i];
-  draw_centered(scr, 2, line, 1);
+  hud_put_str(2, 0, "1UP 0000000", 0);
+  hud_put_str(18, 0, "TOP", 1);
+  hud_put_str(22, 0, sc, 3);
+  if (blink) hud_put_str(2, 2, "PUSH FIRE OR SPACE TO START", 3);
+  hud_put_str(4, 3, "F1-F8:STG  M:MUTE  I:GOD", 2);
+#endif
+}
 
-  draw_border(scr, 5, 10, 0);
-  draw_centered(scr, 7, "PSYCHO-NICS OSCAR", 1);
-  draw_centered(scr, 9, "AMIGA OCS 68000 PORT", 2);
+void overlay_hud_attract_banner(uint8_t phase) {
+#if !defined(NOHUD)
+  hud_put_str(0, 0, "DEMO MODE ", 0);
+  hud_put_str(0, 1, (phase & 1) ? "PUSH FIRE " : "          ", 0);
+#endif
+}
 
-  if (blink) {
-    draw_centered(scr, 13, "PUSH 1 PLAYER BUTTON", 3);
+struct OvLine {
+  uint8_t col, row, grp;
+  const char *s;
+};
+
+static const struct OvLine ctrl_lines[6] = {
+  { 9, 18, 1, "AMIGA CONTROLS" },
+  { 3, 20, 0, "JOY / ARROWS / WASD : MOVE" },
+  { 3, 21, 0, "FIRE / CTRL / Z     : SHOOT" },
+  { 3, 22, 0, "UP / SPACE / X      : JUMP" },
+  { 3, 23, 0, "BTN2 / RETURN / C   : WEAPON" },
+  { 2, 26, 2, "P:PAUSE  R:RESTART  ESC:QUIT" }
+};
+
+void overlay_draw_hiscores(uint32_t session_hi_bcd, uint8_t session_hi_stage) {
+  ov_begin();
+  draw_centered(1, "PSYCHO-NICS OSCAR", 1);
+  draw_str(3, 3, "RANK   NAME    SCORE   AREA", 2);
+  draw_border(4, 16, 0);
+
+  uint8_t inserted = 0, src_i = 0;
+  for (uint8_t rank = 0; rank < 10; rank++) {
+    uint32_t sc_bcd;
+    const char *name;
+    uint8_t area, grp = (rank == 0) ? 3 : 0;
+
+    if (!inserted && session_hi_stage > 0 && session_hi_bcd > hi_scores[src_i]) {
+      sc_bcd = session_hi_bcd;
+      name = "YOU";
+      area = session_hi_stage;
+      grp = 1;
+      inserted = 1;
+    } else {
+      sc_bcd = hi_scores[src_i];
+      name = hi_names + src_i * 3;
+      area = hi_areas[src_i++];
+    }
+
+    char sc[8];
+    format_bcd6(sc, sc_bcd);
+    for (uint8_t i = 0; i < 6 && sc[i] == '0'; i++) sc[i] = ' ';
+    uint8_t row = (uint8_t)(5 + rank);
+    if (rank == 9) {
+      draw_glyph(4, row, '1', grp);
+      draw_glyph(5, row, '0', grp);
+    } else {
+      draw_glyph(5, row, (uint8_t)('1' + rank), grp);
+    }
+    for (uint8_t k = 0; k < 3; k++) draw_glyph((uint8_t)(11 + k), row, (uint8_t)name[k], grp);
+    draw_str(17, row, sc, grp);
+    draw_glyph(28, row, (uint8_t)('0' + (area > 8 ? 8 : area)), grp);
   }
-  draw_centered(scr, 15, "FIRE OR SPACE TO START", 0);
 
-  draw_str(scr, 5, 18, "ARROWS/WASD : MOVE  ", 0);
-  draw_str(scr, 5, 19, "CTRL / Z    : FIRE  ", 0);
-  draw_str(scr, 5, 20, "SPACE / X   : JUMP  ", 0);
-  draw_str(scr, 5, 21, "RETURN / C  : WEAPON", 0);
-  draw_centered(scr, 23, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
-  draw_centered(scr, 26, "1987 DATA EAST / OCS", 1);
+  for (uint8_t i = 0; i < 6; i++) {
+    draw_str(ctrl_lines[i].col, ctrl_lines[i].row, ctrl_lines[i].s, ctrl_lines[i].grp);
+  }
+  scene_flip();
+}
 
+void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
+  ov_begin();
+  draw_labeled_score(3, "TOP ", hi_bcd, 1);
+  draw_border(7, 12, 0);
+  draw_centered(9, "PSYCHO-NICS OSCAR", 1);
+  draw_centered(11, "1987 DATA EAST / OCS", 2);
+  if (blink) draw_centered(15, "PUSH FIRE OR SPACE TO START", 3);
+  draw_centered(19, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
   scene_flip();
 }
 
 void overlay_draw_stage_intro(uint8_t stage_num, uint8_t lives, uint32_t score_bcd) {
-  uint8_t *scr = scene_overlay_begin();
-  copper_palette(overlay_pal);
-
-  char line[32];
-  char sc[8];
-  format_bcd6(sc, score_bcd);
-
-  draw_border(scr, 7, 19, 0);
-
-  line[0] = 'S'; line[1] = 'T'; line[2] = 'A'; line[3] = 'G'; line[4] = 'E'; line[5] = ' ';
-  line[6] = (char)('0' + stage_num);
-  line[7] = '\0';
-  draw_centered(scr, 9, line, 1);
-
-  if (stage_num >= 1 && stage_num <= 8) {
-    draw_centered(scr, 11, stage_names[stage_num - 1], 2);
-  }
-  draw_centered(scr, 14, "PLAYER 1  Get Ready!", 3);
-
-  line[0] = 'O'; line[1] = 'S'; line[2] = 'C'; line[3] = 'A'; line[4] = 'R';
-  line[5] = ' '; line[6] = 'L'; line[7] = 'E'; line[8] = 'F'; line[9] = 'T';
-  line[10] = ' '; line[11] = (char)('0' + (lives < 9 ? lives + 1 : 9)); line[12] = '\0';
-  draw_centered(scr, 17, line, 0);
-
-  line[0] = 'S'; line[1] = 'C'; line[2] = 'O'; line[3] = 'R'; line[4] = 'E'; line[5] = ' ';
-  for (uint8_t i = 0; i < 8; i++) line[6 + i] = sc[i];
-  draw_centered(scr, 22, line, 1);
-
+  ov_begin();
+  draw_border(7, 19, 0);
+  draw_str(12, 9, "STAGE ", 1);
+  draw_glyph(18, 9, (uint8_t)('0' + stage_num), 1);
+  if (stage_num >= 1 && stage_num <= 8) draw_centered(11, stage_names[stage_num - 1], 2);
+  draw_centered(14, "PLAYER 1  Get Ready!", 3);
+  draw_str(10, 17, "OSCAR LEFT ", 0);
+  draw_glyph(21, 17, (uint8_t)('0' + (lives < 9 ? lives + 1 : 9)), 0);
+  draw_labeled_score(22, "SCORE ", score_bcd, 1);
   scene_flip();
 }
 
 void overlay_draw_stage_clear(uint8_t stage_num, uint32_t score_bcd) {
-  uint8_t *scr = scene_overlay_begin();
-  copper_palette(overlay_pal);
-
-  char line[32];
-  char sc[8];
-  format_bcd6(sc, score_bcd);
-
-  draw_border(scr, 8, 18, 2);
-
-  line[0] = 'S'; line[1] = 'T'; line[2] = 'A'; line[3] = 'G'; line[4] = 'E'; line[5] = ' ';
-  line[6] = (char)('0' + stage_num);
-  line[7] = ' '; line[8] = 'C'; line[9] = 'O'; line[10] = 'M'; line[11] = 'P';
-  line[12] = 'L'; line[13] = 'E'; line[14] = 'T'; line[15] = 'E'; line[16] = '!'; line[17] = '\0';
-  draw_centered(scr, 10, line, 1);
-
-  if (stage_num < 8) {
-    draw_centered(scr, 13, "ADVANCING TO NEXT AREA", 3);
-  } else {
-    draw_centered(scr, 13, "ALL 8 STAGES CLEARED!", 3);
-  }
-
-  line[0] = 'S'; line[1] = 'C'; line[2] = 'O'; line[3] = 'R'; line[4] = 'E'; line[5] = ' ';
-  for (uint8_t i = 0; i < 8; i++) line[6 + i] = sc[i];
-  draw_centered(scr, 16, line, 0);
-
+  ov_begin();
+  draw_border(8, 18, 2);
+  draw_str(7, 10, "STAGE   COMPLETE!", 1);
+  draw_glyph(13, 10, (uint8_t)('0' + stage_num), 1);
+  draw_centered(13, stage_num < 8 ? "ADVANCING TO NEXT AREA" : "ALL 8 STAGES CLEARED!", 3);
+  draw_labeled_score(16, "SCORE ", score_bcd, 0);
   scene_flip();
 }
 
 void overlay_draw_game_over(uint32_t score_bcd, uint32_t hi_bcd) {
-  uint8_t *scr = scene_overlay_begin();
-  copper_palette(overlay_pal);
-
-  char line[32];
-  char sc[8];
-
-  draw_border(scr, 8, 19, 1);
-  draw_centered(scr, 10, "GAME OVER", 1);
-
-  format_bcd6(sc, score_bcd);
-  line[0] = 'S'; line[1] = 'C'; line[2] = 'O'; line[3] = 'R'; line[4] = 'E'; line[5] = ' ';
-  for (uint8_t i = 0; i < 8; i++) line[6 + i] = sc[i];
-  draw_centered(scr, 13, line, 0);
-
-  format_bcd6(sc, hi_bcd);
-  line[0] = 'T'; line[1] = 'O'; line[2] = 'P'; line[3] = ' ';
-  for (uint8_t i = 0; i < 8; i++) line[4 + i] = sc[i];
-  draw_centered(scr, 15, line, 3);
-
-  draw_centered(scr, 17, "PRESS FIRE TO CONTINUE", 2);
-
+  ov_begin();
+  draw_border(8, 19, 1);
+  draw_centered(10, "GAME OVER", 1);
+  draw_labeled_score(13, "SCORE ", score_bcd, 0);
+  draw_labeled_score(15, "TOP ", hi_bcd, 3);
+  draw_centered(17, "PRESS FIRE TO CONTINUE", 2);
   scene_flip();
 }
 
 void overlay_draw_insert_disk(uint8_t disk_num) {
-  uint8_t *scr = scene_overlay_begin();
-  copper_palette(overlay_pal);
-
-  char line[32];
-  draw_border(scr, 9, 17, 2);
-  line[0] = 'I'; line[1] = 'N'; line[2] = 'S'; line[3] = 'E'; line[4] = 'R'; line[5] = 'T';
-  line[6] = ' '; line[7] = 'D'; line[8] = 'I'; line[9] = 'S'; line[10] = 'K'; line[11] = ' ';
-  line[12] = (char)('0' + disk_num); line[13] = 0;
-  draw_centered(scr, 11, line, 1);
-
-  line[0] = '('; line[1] = 'O'; line[2] = 'S'; line[3] = 'C'; line[4] = 'A'; line[5] = 'R';
-  line[6] = (char)('0' + disk_num); line[7] = ')'; line[8] = 0;
-  draw_centered(scr, 13, line, 3);
-
-  draw_centered(scr, 15, "PRESS FIRE WHEN READY", 0);
-
+  ov_begin();
+  draw_border(9, 17, 2);
+  draw_str(9, 11, "INSERT DISK ", 1);
+  draw_glyph(21, 11, (uint8_t)('0' + disk_num), 1);
+  draw_str(12, 13, "(OSCAR )", 3);
+  draw_glyph(18, 13, (uint8_t)('0' + disk_num), 3);
+  draw_centered(15, "PRESS FIRE WHEN READY", 0);
   scene_flip();
 }

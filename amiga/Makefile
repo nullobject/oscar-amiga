@@ -143,7 +143,7 @@ build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/bgm_data.h build/bgm_waves.s &: tools/extract_bgm.py ../roms/ed12
 	@mkdir -p build
@@ -163,7 +163,7 @@ build/audio.o: src/audio.c $(wildcard src/*.h) build/config.h build/hudfont.h bu
 	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/overlay.o: src/overlay.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/sprites_asm.o: src/sprites_asm.s
 	@mkdir -p build
@@ -193,7 +193,11 @@ build/live-verify.stamp: $(LIVE_PACKS) tools/verify_live_sprites.py tools/enemy_
 	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
 	@touch $@
 
-live-assets: build/live-verify.stamp build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
+build/title.pak: tools/convert_title.py ../tools/oscar_emu.py build/colours.stamp
+	@mkdir -p build
+	cd .. && $(PY) amiga/tools/convert_title.py roms amiga/build/title.pak $(COLOURS) out/frames/boot.state
+
+live-assets: build/title.pak build/live-verify.stamp build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
 
 verify-sprites: $(LIVE_PACKS)
 	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
@@ -201,7 +205,7 @@ verify-sprites: $(LIVE_PACKS)
 bench-play: play
 	./tools/bench_play.sh
 
-play: $(PLAY_EXE) $(LIVE_PACKS) build/live-verify.stamp
+play: $(PLAY_EXE) build/title.pak $(LIVE_PACKS) build/live-verify.stamp
 
 PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
 run-play: play
@@ -220,11 +224,13 @@ adf-play: play
 	echo sys:oscar-play > build/s/startup-sequence
 	xdftool $(PLAY_ADF1) create + format "Oscar1" ofs + boot install
 	xdftool $(PLAY_ADF1) write $(PLAY_EXE) oscar-play
+	xdftool $(PLAY_ADF1) write build/title.pak title.pak
 	xdftool $(PLAY_ADF1) makedir s
 	xdftool $(PLAY_ADF1) write build/s/startup-sequence s/startup-sequence
 	for n in 1 2 3 4; do xdftool $(PLAY_ADF1) write build/live$$n.pak live$$n.pak || exit 1; done
 	xdftool $(PLAY_ADF1) info
 	xdftool $(PLAY_ADF2) create + format "Oscar2" ofs
+	xdftool $(PLAY_ADF2) write build/title.pak title.pak
 	for n in 5 6 7 8; do xdftool $(PLAY_ADF2) write build/live$$n.pak live$$n.pak || exit 1; done
 	xdftool $(PLAY_ADF2) info
 

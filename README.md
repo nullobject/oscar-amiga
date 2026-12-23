@@ -78,7 +78,9 @@ packs, and binaries — use `make -j` to build the 8 stages in parallel, and
     playable 8-stage engine (`oscar-play`): runs the transcoded 68000 main + sub
     CPUs in lockstep, translates live MXC06 sprite RAM directly to 16×16, 16×32,
     and 32×32 Amiga bobs (including 0-Chip-RAM blitter solid-white hit flashes),
-    syncs the live arcade HUD, and renders Title / Stage Intro / Stage Clear /
+    syncs the live arcade HUD, displays the authentic 256×240 arcade Title Screen
+    artwork (`title.pak`) and High Score table, cycles live arcade Attract Mode
+    demos (Stages 1, 3, 5, 7) when idle, and renders Stage Intro / Stage Clear /
     Game Over / Insert Disk overlays
   - `src/audio.c`, `tools/extract_bgm.py` — 4-channel interrupt-free Paula audio
     engine (~5.4 KB Chip RAM): 16 YM2203-matched arcade SFX driven by `$3D80`
@@ -95,8 +97,9 @@ packs, and binaries — use `make -j` to build the 8 stages in parallel, and
     68000 assembly blitter bob engine, and copper-split 256×32 HUD strip
   - `src/main.c`, `src/recording.c` — original 2-stage replay demo (`oscar`)
   - `tools/convert_stage.py`, `tools/build_stage_sprites.py`,
-    `tools/convert_sprites.py` — build per-stage Amiga tiles, palettes, sprites,
-    and LUTs directly from `roms/`
+    `tools/convert_title.py`, `tools/convert_sprites.py` — build per-stage Amiga
+    tiles, palettes, sprites, LUTs, and the LZSS-compressed arcade title screen
+    (`title.pak`) directly from `roms/`
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — automated
     visual regression checks and raster-line benchmarking in `fs-uae`
 
@@ -210,6 +213,7 @@ On a stock A500 with **1 MB Chip RAM, 0 Slow RAM** (`--chip_memory=1024 --slow_m
 - **Useful `DEFS` build flags for `oscar-play`:**
   - `DEFS=-DBENCH` — run 550 autopilot pictures on Stage 1 and write `build/play_result.txt`
   - `DEFS=-DTEST_ALL_STAGES` — load and play 60 pictures of each Stage 1–8 and write per-stage stats
+  - `DEFS=-DTEST_ATTRACT` — run 120 pictures of each arcade attract stage (1, 3, 5, 7) and log stats
   - `DEFS=-DINVINCIBLE` — start with invincibility enabled (still toggleable live with `I`)
   - `DEFS=-DAUTOPLAY` — drive player with built-in autopilot
 

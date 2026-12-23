@@ -26,6 +26,8 @@ import numpy as np
 # Songs to extract: (cmd_id, name, [bass_ch, arp_ch, lead_ch], [bass_oct_add, arp_oct_add, lead_oct_add])
 # Channel indices in ed12 15-bit header mask:
 #   0..2 = OPN0..2, 3..11 = OPL0..8, 12..14 = SSG0..2
+# Note: 0x2F (Ending & Staff Roll) is packed into ending.pak by convert_ending.py
+# so it costs 0 bytes of permanent Chip RAM during Stage 1-8 gameplay.
 SONGS = [
     # 0: Stage Theme 1 (Stages 1, 4, 5, 6 - F# major hero rock, 182 BPM)
     (0x29, 'STAGE1', [3, 6, 4],  [12, 12, 12]),

@@ -52,6 +52,7 @@ packs, and binaries — use `make -j` to build the 8 stages in parallel, and
 | `M` | Mute / Unmute Paula SFX & BGM |
 | `I` | Toggle arcade invincibility DIP (testing) |
 | `F1`–`F8` | Jump directly to Stage 1–8 |
+| `F9` | Jump to Stage 8 Ending cutscene & Staff Roll |
 | `R` | Restart current stage |
 | `Esc` / Left Mouse Button | Quit to CLI |
 
@@ -80,13 +81,17 @@ packs, and binaries — use `make -j` to build the 8 stages in parallel, and
     and 32×32 Amiga bobs (including 0-Chip-RAM blitter solid-white hit flashes),
     syncs the live arcade HUD, displays the authentic 256×240 arcade Title Screen
     artwork (`title.pak`) and High Score table, cycles live arcade Attract Mode
-    demos (Stages 1, 3, 5, 7) when idle, and renders Stage Intro / Stage Clear /
-    Game Over / Insert Disk overlays
+    demos (Stages 1, 3, 5, 7) when idle, plays the authentic Stage 8 Ending
+    cutscene (`ending.pak` — valley escape, Citadel explosion, Oscar
+    transformation, and `"THE END"`) followed by the 14-page shimmering `"STAFF"`
+    credits roll, and renders Stage Intro / Stage Clear / Game Over / Insert
+    Disk overlays
   - `src/audio.c`, `tools/extract_bgm.py` — 4-channel interrupt-free Paula audio
     engine (~5.4 KB Chip RAM): 16 YM2203-matched arcade SFX driven by `$3D80`
     sound commands plus 3-voice BGM extracted at build time from `roms/ed12`
     (Stage Themes 1, 2, 8; Boss 1–7 & Final Boss themes; Stage Clear fanfare;
-    Game Over jingle) with dedicated SFX channel + dynamic channel handback
+    Ending & Staff Roll theme `0x2F`; Game Over jingle) with dedicated SFX
+    channel + dynamic channel handback
   - `src/lzss_asm.s`, `src/stage.c`, `tools/pack_stage.py` — per-stage loading
     with v4 in-place LZSS decompression (~60% smaller on disk, zero extra RAM)
     and multi-disk floppy probing (`DF0:` / `DF1:` / `Oscar1:` / `Oscar2:`).
@@ -98,9 +103,10 @@ packs, and binaries — use `make -j` to build the 8 stages in parallel, and
     strips (16px top + 220px playfield + 16px bottom inside standard 256-line PAL)
   - `src/main.c`, `src/recording.c` — original 2-stage replay demo (`oscar`)
   - `tools/convert_stage.py`, `tools/build_stage_sprites.py`,
-    `tools/convert_title.py`, `tools/convert_sprites.py` — build per-stage Amiga
-    tiles, palettes, sprites, LUTs, and the LZSS-compressed arcade title screen
-    (`title.pak`) directly from `roms/`
+    `tools/convert_title.py`, `tools/convert_ending.py`,
+    `tools/convert_sprites.py` — build per-stage Amiga tiles, palettes, sprites,
+    LUTs, the LZSS-compressed arcade title screen (`title.pak`), and the
+    animated Stage 8 ending cutscene (`ending.pak`) directly from `roms/`
   - `tools/screenshot.sh`, `tools/compare*.py`, `tools/bench.sh` — automated
     visual regression checks and raster-line benchmarking in `fs-uae`
 

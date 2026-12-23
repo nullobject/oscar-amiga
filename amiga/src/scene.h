@@ -50,5 +50,8 @@ void scene_flip(void);
  *  resets tile tracking, and returns the byte pointer to cell (0,0) for
  *  full-screen text overlays (zero extra Chip RAM). */
 uint8_t *scene_overlay_begin(void);
+/** Same as scene_overlay_begin() without clearing the back buffer (for full-screen
+ *  blitted cutscenes that overwrite all 256x240 pixels). */
+uint8_t *scene_overlay_noclear(void);
 
 #endif

@@ -11,7 +11,7 @@
  *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Fire, Button 2 = Power-Up
  *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
  *             Return / C / Right Alt = Power-Up, R / 1 = Restart,
- *             F1-F8 = Jump to Stage 1-8, P = Pause, M = Mute,
+ *             F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits, P = Pause, M = Mute,
  *             I = Toggle Invincibility, Esc / LMB = Quit
  *
  * Build flags:
@@ -25,6 +25,9 @@
  *   -DSHOW_TITLE       hold on authentic Title Screen (for screenshot capture)
  *   -DSHOW_HISCORES    hold on arcade High Score + Controls screen (for screenshot capture)
  *   -DSHOW_INTRO       hold on Stage 1 Intro screen (for screenshot capture)
+ *   -DSHOW_ENDING      play authentic Stage 8 Ending cutscene + 14-page STAFF roll from boot
+ *   -DSHOW_ENDING_FRAME=n  hold on ending cutscene keyframe n (for screenshot capture)
+ *   -DSHOW_CREDITS=p   hold on fully-revealed STAFF credits page p (0..13, for screenshot capture)
  */
 #include <clib/exec_protos.h>
 #include <clib/graphics_protos.h>
@@ -74,6 +77,7 @@ static const uint8_t attract_stages[4] = { 1, 3, 5, 7 };
 #define ATTRACT_TITLE_VBLS   400   /* ~8 s on authentic arcade title artwork */
 #define ATTRACT_HISCORE_VBLS 300   /* ~6 s on high score & controls table */
 #define ATTRACT_MAX_TICKS    1500  /* ~30 s safety cap per attract demo */
+#define CREDITS_PAGE_VBLS    400   /* 8.0 s/page @ 50 Hz (14 pages + 13 s ending ~= 0x2F BGM) */
 
 static uint32_t clock_lines;
 static uint16_t clock_last;
@@ -89,7 +93,7 @@ uint32_t clock_tick(void) {
 
 /* ---- Direct Amiga keyboard (CIAA) + Joystick Port 2 polling (interrupts off) ---- */
 static uint8_t key_state[128];
-static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible, want_pause;
+static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible, want_pause, want_ending;
 #if defined(BENCH) || defined(AUTOPLAY) || defined(TEST_ALL_STAGES) || defined(INVINCIBLE)
 static uint8_t invincible_on = 1;
 #else
@@ -129,6 +133,7 @@ static void poll_keyboard(void) {
       if (code == 0x17) want_invincible = 1;                                     /* I */
       if (code == 0x19) want_pause = 1;                                          /* P */
       if (code >= 0x50 && code <= 0x57) want_stage = (uint8_t)(code - 0x50 + 1); /* F1-F8 */
+      if (code == 0x58) want_ending = 1;                                         /* F9 */
     }
   }
 }
@@ -273,6 +278,7 @@ static uint8_t pending_stage_change;
 static uint8_t pending_keep_player;
 static uint8_t pending_game_over;
 static uint8_t pending_stage_clear;
+static uint8_t pending_ending;
 static uint8_t pending_attract_next;
 
 static void shutdown_display(struct View *old_view, uint16_t old_dma) {
@@ -322,11 +328,12 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   } else if (flags & 0x40) {
     if (++oscar_ram[0x29] >= 0x80) {
       update_session_hi();
-      pending_stage_clear = 1;
       if (cur_stage < 8) {
+        pending_stage_clear = 1;
         pending_stage_change = (uint8_t)(cur_stage + 1);
         pending_keep_player = 1;
       } else {
+        pending_ending = 1;
         pending_stage_change = 1;
         pending_keep_player = 0;
       }
@@ -453,7 +460,177 @@ enum TitleResult {
   TITLE_ENTER_ATTRACT = 2
 };
 
-#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
+#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)) || defined(SHOW_ENDING) || defined(SHOW_ENDING_FRAME) || defined(SHOW_CREDITS)
+/* Blanks the top 32px HUD strip cleanly for cinematic fullscreen ending & STAFF credits. */
+static void blank_hud_strip(void) {
+#if !defined(NOHUD)
+  hud_clear();
+  for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
+  for (short i = 0; i < 2; i++) {
+    hud_draw();
+    hud_flip();
+  }
+#endif
+}
+
+/* Waits a single 50 Hz VBL while servicing mute & keyboard polling. */
+static void ending_vbl_step(void) {
+  wait_line(SYNC_LINE);
+  wait_line_leave(SYNC_LINE);
+  poll_keyboard();
+  if (want_mute) {
+    want_mute = 0;
+    audio_toggle_mute();
+  }
+}
+
+/* Plays the authentic Stage 8 ending cutscene (ending.pak + 0x2F BGM + 0x22 explosion SFX
+ * + "THE END") followed by the 14-page Data East STAFF roll (du11 $ECDB).
+ * Returns false if the user quit (Esc/LMB), true when the ending completes/skips cleanly. */
+static bool run_ending_sequence(void) {
+  volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
+  audio_stop();
+  stage_unload(&stage);
+  want_restart = 0;
+  want_pause = 0;
+  want_ending = 0;
+  want_stage = 0;
+
+  blank_hud_strip();
+  copper_set_title_mode(true);
+
+  struct EndingData ed;
+  disk_begin();
+  bool has_end = overlay_ending_load(&ed);
+  disk_end();
+  custom.potgo = 0xFF00;
+
+#if defined(SHOW_CREDITS)
+  if (has_end) {
+    audio_play_ext_bgm(ed.buf + ed.bgm_ofs, ed.bgm_step_q8, ed.bgm_vofs);
+    overlay_credits_palette(200, 0);
+    overlay_draw_credits_page(&ed, (uint8_t)(SHOW_CREDITS));
+    wait_line(DISPLAY_TOP - 16);
+    custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+    uint16_t sh = 0;
+    while (!want_quit && (*ciaa_pra & 0x40)) {
+      wait_line(SYNC_LINE);
+      overlay_credits_palette(200, (uint8_t)(sh >> 2));
+      wait_line_leave(SYNC_LINE);
+      poll_keyboard();
+      sh++;
+    }
+    audio_stop();
+    overlay_ending_free(&ed);
+  }
+  copper_set_title_mode(false);
+  return false;
+#else
+  if (has_end) {
+    const uint8_t *kf = ed.buf + ed.anim_ofs;
+#if defined(SHOW_ENDING_FRAME)
+    uint16_t target = (uint16_t)(SHOW_ENDING_FRAME);
+    if (target >= ed.nframes) target = (uint16_t)(ed.nframes - 1);
+    for (uint16_t fi = 0; fi < target; fi++) {
+      uint8_t nc = kf[2];
+      kf += 4 + (uint16_t)nc * 4;
+    }
+    overlay_ending_draw_frame(&ed, kf, true, NULL, NULL);
+    copper_palette(ed.pal);
+    scene_flip();
+    wait_line(DISPLAY_TOP - 16);
+    custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+    while (!want_quit && (*ciaa_pra & 0x40)) ending_vbl_step();
+    overlay_ending_free(&ed);
+    copper_set_title_mode(false);
+    return false;
+#else
+    bool released = false;
+    bool skip_cutscene = false;
+
+    for (uint16_t fi = 0; fi < ed.nframes && !want_quit && (*ciaa_pra & 0x40) && !skip_cutscene; fi++) {
+      uint8_t hold = 1, sfx = 0;
+      kf = overlay_ending_draw_frame(&ed, kf, fi < 2, &hold, &sfx);
+
+      if (fi == 0) {
+        copper_palette(ed.pal);
+        scene_flip();
+        wait_line(DISPLAY_TOP - 16);
+        custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+        /* Authentic arcade Ending & Staff Roll BGM (0x2F, loaded from ending.pak) */
+        audio_play_ext_bgm(ed.buf + ed.bgm_ofs, ed.bgm_step_q8, ed.bgm_vofs);
+      } else {
+        wait_line(SYNC_LINE);
+        scene_flip();
+        wait_line_leave(SYNC_LINE);
+      }
+
+      if (sfx) audio_play(sfx); /* 0x22 Citadel tower explosion SFX */
+
+      uint16_t vbls = (uint16_t)hold * PICTURE_FRAMES;
+      if (fi > 0 && vbls > 1) vbls--; /* 1 VBL already consumed on flip */
+      for (uint16_t v = 0; v < vbls && !want_quit && (*ciaa_pra & 0x40); v++) {
+        ending_vbl_step();
+        if (!released) {
+          if (!any_start_pressed()) released = true;
+        } else if (any_start_pressed() || want_stage) {
+          skip_cutscene = true;
+          break;
+        }
+      }
+    }
+
+    if (!want_quit && (*ciaa_pra & 0x40)) {
+      /* 14-page authentic 1987 Data East STAFF roll (0x2F BGM continues seamlessly!) */
+      uint16_t shimmer = 0;
+      for (uint8_t page = 0; page < OVERLAY_CREDITS_PAGES && !want_quit && (*ciaa_pra & 0x40); page++) {
+        /* Black out text groups before drawing the next page (keeps "STAFF" shimmering) */
+        wait_line(SYNC_LINE);
+        overlay_credits_palette(0, (uint8_t)(shimmer >> 2));
+        wait_line_leave(SYNC_LINE);
+        overlay_draw_credits_page(&ed, page);
+
+        bool pg_rel = false;
+        for (uint16_t step = 0; step < CREDITS_PAGE_VBLS && !want_quit && (*ciaa_pra & 0x40); step++) {
+          wait_line(SYNC_LINE);
+          overlay_credits_palette(step, (uint8_t)(shimmer >> 2));
+          wait_line_leave(SYNC_LINE);
+          shimmer++;
+          poll_keyboard();
+          if (want_mute) {
+            want_mute = 0;
+            audio_toggle_mute();
+          }
+          if (!pg_rel) {
+            if (!any_start_pressed()) pg_rel = true;
+          } else if (any_start_pressed() || want_stage) {
+            if (want_stage) {
+              page = OVERLAY_CREDITS_PAGES; /* break outer loop */
+              break;
+            }
+            break; /* tap Fire/Space to advance to the next credits page */
+          }
+        }
+      }
+    }
+    audio_stop();
+    overlay_ending_free(&ed);
+#endif
+  } else {
+    overlay_draw_stage_clear(8, read_score_bcd(0));
+    wait_line(DISPLAY_TOP - 16);
+    custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+    audio_play(0x2E);
+    show_overlay_wait(150, true, WAIT_PLAIN);
+  }
+
+  copper_set_title_mode(false);
+  return (!want_quit && (*ciaa_pra & 0x40));
+#endif
+}
+#endif
+
+#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO) && !defined(SHOW_ENDING) && !defined(SHOW_ENDING_FRAME) && !defined(SHOW_CREDITS)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
 /* Displays the authentic arcade Title Screen artwork followed by the arcade High Score
  * & Controls screen. Returns TITLE_START_GAME if the player pressed Start / F1-F8,
  * TITLE_ENTER_ATTRACT when idle timeout expires, or TITLE_QUIT on Esc / LMB. */
@@ -619,7 +796,16 @@ int main(void) {
   struct StageChip schip;
   uint32_t flipped = 0;
 
-#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
+#if defined(SHOW_ENDING) || defined(SHOW_ENDING_FRAME) || defined(SHOW_CREDITS)
+  run_ending_sequence();
+  shutdown_display(old_view, old_dma);
+  stage_unload(&stage);
+#if !defined(NOHUD)
+  hud_cleanup();
+#endif
+  scene_cleanup();
+  return 0;
+#elif (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
   ok = enter_title_or_attract(true, &schip, &flipped);
   if (!ok && (want_quit || !(*ciaa_pra & 0x40))) {
     shutdown_display(old_view, old_dma);
@@ -716,7 +902,7 @@ int main(void) {
       audio_play(0x0E);
     }
 
-#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE) && !defined(SHOW_ENDING) && !defined(SHOW_ENDING_FRAME) && !defined(SHOW_CREDITS)
     if (attract_mode) {
       /* Pressing Start (Fire / Space / Enter / etc.) or F1-F8 during attract mode starts a real game! */
       if (any_start_pressed() || want_stage) {
@@ -786,25 +972,69 @@ int main(void) {
           tick = 2;
         }
       }
+#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+      if (want_ending) {
+        want_ending = 0;
+        pending_ending = 1;
+        pending_stage_change = 1;
+        pending_keep_player = 0;
+      }
+#endif
       if (pending_stage_change) {
         uint8_t ns = pending_stage_change;
         uint8_t kp = pending_keep_player;
 #if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
         uint8_t was_go = pending_game_over;
         uint8_t was_cl = pending_stage_clear;
+        uint8_t was_end = pending_ending;
 #endif
         pending_stage_change = 0;
         pending_keep_player = 0;
         pending_game_over = 0;
         pending_stage_clear = 0;
+        pending_ending = 0;
 #if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
-        if (was_go) {
+        if (was_end) {
+          update_session_hi();
+#if !defined(AUTOPLAY)
+          if (!run_ending_sequence()) break;
+          if (want_stage >= 1 && want_stage <= 8) {
+            ns = want_stage;
+            want_stage = 0;
+          } else {
+            /* Show High Score table celebrating the winning run, then return to Title/Attract */
+#if !defined(NOHUD)
+            overlay_hud_title(session_hi_bcd, 1);
+            for (short i = 0; i < 2; i++) {
+              hud_draw();
+              hud_flip();
+            }
+#endif
+            overlay_draw_hiscores(session_hi_bcd, session_hi_stage);
+            bool started = show_overlay_wait(ATTRACT_HISCORE_VBLS, true, WAIT_HISCORES);
+            if (want_quit || !(*ciaa_pra & 0x40)) break;
+            if (started) {
+              ns = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
+              want_stage = 0;
+            } else {
+#if !defined(START_STAGE) && !defined(SHOW_INTRO) && !defined(SHOW_ENDING) && !defined(SHOW_ENDING_FRAME) && !defined(SHOW_CREDITS)
+              if (!enter_title_or_attract(false, &schip, &flipped)) break;
+              vbl_prev = audio_vbl_count;
+              tick = 2;
+              continue;
+#else
+              ns = 1;
+#endif
+            }
+          }
+#endif
+        } else if (was_go) {
           update_session_hi();
           overlay_draw_game_over(read_score_bcd(0), session_hi_bcd);
           audio_play(0x30); /* real arcade Game Over jingle */
+#if !defined(AUTOPLAY) && !defined(START_STAGE) && !defined(SHOW_INTRO) && !defined(SHOW_ENDING) && !defined(SHOW_ENDING_FRAME) && !defined(SHOW_CREDITS)
           bool cont = show_overlay_wait(180, true, WAIT_PLAIN);
           if (want_quit || !(*ciaa_pra & 0x40)) break;
-#if !defined(AUTOPLAY) && !defined(START_STAGE) && !defined(SHOW_INTRO)
           if (!cont) {
             /* Player didn't press continue -> return cleanly to Title Screen & Attract Mode */
             if (!enter_title_or_attract(false, &schip, &flipped)) break;
@@ -813,7 +1043,8 @@ int main(void) {
             continue;
           }
 #else
-          (void)cont;
+          show_overlay_wait(180, true, WAIT_PLAIN);
+          if (want_quit || !(*ciaa_pra & 0x40)) break;
 #endif
           if (want_stage >= 1 && want_stage <= 8) {
             ns = want_stage;

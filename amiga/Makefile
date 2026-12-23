@@ -160,7 +160,7 @@ build/sfx_data.o: build/sfx_data.s
 	vasmm68k_mot -quiet -nosym -Fhunk -o $@ $<
 
 build/audio.o: src/audio.c $(wildcard src/*.h) build/config.h build/hudfont.h build/bgm_data.h build/sfx_data.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
 
 build/overlay.o: src/overlay.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
@@ -197,7 +197,11 @@ build/title.pak: tools/convert_title.py ../tools/oscar_emu.py build/colours.stam
 	@mkdir -p build
 	cd .. && $(PY) amiga/tools/convert_title.py roms amiga/build/title.pak $(COLOURS) out/frames/boot.state
 
-live-assets: build/title.pak build/live-verify.stamp build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
+build/ending.pak: tools/convert_ending.py tools/convert_title.py tools/extract_bgm.py ../tools/oscar_emu.py ../roms/ed12 build/colours.stamp
+	@mkdir -p build
+	cd .. && $(PY) amiga/tools/convert_ending.py roms amiga/build/ending.pak $(COLOURS) out/frames/boot.state
+
+live-assets: build/title.pak build/ending.pak build/live-verify.stamp build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
 
 verify-sprites: $(LIVE_PACKS)
 	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
@@ -205,7 +209,7 @@ verify-sprites: $(LIVE_PACKS)
 bench-play: play
 	./tools/bench_play.sh
 
-play: $(PLAY_EXE) build/title.pak $(LIVE_PACKS) build/live-verify.stamp
+play: $(PLAY_EXE) build/title.pak build/ending.pak $(LIVE_PACKS) build/live-verify.stamp
 
 PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
 run-play: play
@@ -225,12 +229,14 @@ adf-play: play
 	xdftool $(PLAY_ADF1) create + format "Oscar1" ofs + boot install
 	xdftool $(PLAY_ADF1) write $(PLAY_EXE) oscar-play
 	xdftool $(PLAY_ADF1) write build/title.pak title.pak
+	xdftool $(PLAY_ADF1) write build/ending.pak ending.pak
 	xdftool $(PLAY_ADF1) makedir s
 	xdftool $(PLAY_ADF1) write build/s/startup-sequence s/startup-sequence
 	for n in 1 2 3 4; do xdftool $(PLAY_ADF1) write build/live$$n.pak live$$n.pak || exit 1; done
 	xdftool $(PLAY_ADF1) info
 	xdftool $(PLAY_ADF2) create + format "Oscar2" ofs
 	xdftool $(PLAY_ADF2) write build/title.pak title.pak
+	xdftool $(PLAY_ADF2) write build/ending.pak ending.pak
 	for n in 5 6 7 8; do xdftool $(PLAY_ADF2) write build/live$$n.pak live$$n.pak || exit 1; done
 	xdftool $(PLAY_ADF2) info
 

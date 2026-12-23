@@ -36,11 +36,6 @@ static const uint16_t overlay_pal[32] = {
   0x000, 0xFF0, 0xF6C, 0xC2A, 0x818, 0xFFF, 0xFA0, 0xFFE
 };
 
-static const char *const stage_names[8] = {
-  "OUTER ZONE", "CANYON BASE", "REACTOR CORE", "ARMORED BRIDGE",
-  "CAVERN LIFTS", "TOWER ASCENT", "FORTRESS SHAFT", "FINAL CITADEL"
-};
-
 /* Default Data East 1987 arcade high score table (du10 $8002). */
 static const uint32_t hi_scores[10] = {
   0x006809UL, 0x006800UL, 0x006502UL, 0x006309UL, 0x006010UL,
@@ -294,16 +289,74 @@ void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
   scene_flip();
 }
 
-void overlay_draw_stage_intro(uint8_t stage_num, uint8_t lives, uint32_t score_bcd) {
-  ov_begin();
-  draw_border(7, 19, 0);
-  draw_str(12, 9, "STAGE ", 1);
-  draw_glyph(18, 9, (uint8_t)('0' + stage_num), 1);
-  if (stage_num >= 1 && stage_num <= 8) draw_centered(11, stage_names[stage_num - 1], 2);
-  draw_centered(14, "PLAYER 1  Get Ready!", 3);
-  draw_str(10, 17, "OSCAR LEFT ", 0);
-  draw_glyph(21, 17, (uint8_t)('0' + (lives < 9 ? lives + 1 : 9)), 0);
-  draw_labeled_score(22, "SCORE ", score_bcd, 1);
+static uint8_t find_stage_red_pen(const uint16_t *pal) {
+  uint8_t best = 1;
+  int16_t best_score = -32768;
+  for (uint8_t i = 1; i < 32; i++) {
+    uint16_t c = pal[i];
+    int16_t r = (int16_t)((c >> 8) & 15);
+    int16_t g = (int16_t)((c >> 4) & 15);
+    int16_t b = (int16_t)(c & 15);
+    int16_t sc = (int16_t)(r * 3 - g * 2 - b * 2);
+    if (sc > best_score) {
+      best_score = sc;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/* Stamp an 8-pixel row mask at pixel offset (px, py) inside the visible playfield buffer. */
+static void stamp_pf_bits(uint8_t *base, int16_t px, int16_t py, uint8_t mask, uint8_t pen) {
+  if (!mask || py < 0 || py >= PLAYFIELD_VISIBLE) return;
+  uint8_t sh = (uint8_t)(px & 7);
+  uint16_t bits = (uint16_t)mask << (8 - sh);
+  uint8_t b0 = (uint8_t)(bits >> 8);
+  uint8_t b1 = (uint8_t)(bits & 0xFF);
+  uint8_t *dst = base + (uint32_t)py * SCENE_LINE_BYTES + (px >> 3);
+  for (uint8_t p = 0; p < NB_BPP; p++) {
+    uint8_t *pd = dst + (uint32_t)p * BUF_STRIDE;
+    if ((pen >> p) & 1) {
+      if (b0) pd[0] |= b0;
+      if (b1) pd[1] |= b1;
+    } else {
+      if (b0) pd[0] &= (uint8_t)~b0;
+      if (b1) pd[1] &= (uint8_t)~b1;
+    }
+  }
+}
+
+static void stamp_pf_str(uint8_t *base, uint8_t shift, uint8_t col, uint8_t row,
+                         const char *s, uint8_t pen) {
+  int16_t py0 = (int16_t)row * 8 - PLAYFIELD_CROP_TOP;
+  while (*s && col < 32) {
+    uint8_t ch = (uint8_t)*s++;
+    if (ch != ' ' && ch < HUD_CHARS) {
+      const uint8_t *msk = hud_font + ((uint32_t)ch << 5) + 24;
+      int16_t px = (int16_t)col * 8 + shift;
+      for (uint8_t y = 0; y < 8; y++) {
+        if (msk[y]) stamp_pf_bits(base, (int16_t)(px + 1), (int16_t)(py0 + y + 1), msk[y], 0);
+      }
+      for (uint8_t y = 0; y < 8; y++) {
+        if (msk[y]) stamp_pf_bits(base, px, (int16_t)(py0 + y), msk[y], pen);
+      }
+    }
+    col++;
+  }
+}
+
+void overlay_draw_stage_intro(uint8_t stage_num, uint8_t lives, const uint16_t *stage_pal, int16_t cam_x) {
+  uint8_t shift = 0;
+  uint8_t *base = scene_stage_overlay_begin(cam_x, &shift);
+  uint8_t pen = find_stage_red_pen(stage_pal);
+  char s_stage[8] = "STAGE 1";
+  char s_left[14] = "2 OSCAR LEFT";
+  s_stage[6] = (char)('0' + (stage_num <= 9 ? stage_num : 9));
+  s_left[0] = (char)('0' + (lives <= 9 ? lives : 9));
+  stamp_pf_str(base, shift, 12, 10, s_stage, pen);
+  stamp_pf_str(base, shift, 11, 13, "Get Ready!", pen);
+  stamp_pf_str(base, shift, 12, 15, "PLAYER 1", pen);
+  stamp_pf_str(base, shift, 10, 17, s_left, pen);
   scene_flip();
 }
 

@@ -28,8 +28,9 @@ void overlay_draw_hiscores(uint32_t session_hi_bcd, uint8_t session_hi_stage);
 /** Stamps the blinking DEMO / PUSH FIRE prompt into the HUD strip during attract mode. */
 void overlay_hud_attract_banner(uint8_t phase);
 
-/** Draws the full-screen Stage Intro ("STAGE X / Get Ready!") banner and flips it. */
-void overlay_draw_stage_intro(uint8_t stage_num, uint8_t lives, uint32_t score_bcd);
+/** Draws the authentic arcade "STAGE X / Get Ready! / PLAYER 1 / N OSCAR LEFT"
+ *  banner transparently over the already-rendered stage playfield and flips it. */
+void overlay_draw_stage_intro(uint8_t stage_num, uint8_t lives, const uint16_t *stage_pal, int16_t cam_x);
 
 /** Draws the full-screen Stage Clear intermission banner and flips it. */
 void overlay_draw_stage_clear(uint8_t stage_num, uint32_t score_bcd);

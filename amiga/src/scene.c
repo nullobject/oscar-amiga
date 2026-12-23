@@ -733,3 +733,16 @@ uint8_t *scene_overlay_begin(void) {
   for (uint32_t i = 0; i < longs; i++) p[i] = 0;
   return cell0;
 }
+
+uint8_t *scene_stage_overlay_begin(int16_t cam_x, uint8_t *bit_shift_out) {
+  blit_wait();
+  struct Buf *b = &bufs[back];
+  /* Force full tile repaint on this buffer when gameplay resumes */
+  b->lo = NO_COLUMNS;
+  b->row0 = NO_ROWS;
+  b->dirty1 = b->dirty2 = 0;
+  b->col_pend = -1;
+  b->rect_top = b->rects;
+  if (bit_shift_out) *bit_shift_out = (uint8_t)(cam_x & 7);
+  return b->base + line_off[view_line] + (int32_t)((cam_x >> 3) + (COL_BIAS << 1));
+}

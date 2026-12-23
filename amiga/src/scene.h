@@ -53,5 +53,10 @@ uint8_t *scene_overlay_begin(void);
 /** Same as scene_overlay_begin() without clearing the back buffer (for full-screen
  *  blitted cutscenes that overwrite all 256x240 pixels). */
 uint8_t *scene_overlay_noclear(void);
+/** Returns the top-left byte of the currently-rendered back-buffer viewport for
+ *  transparently stamping text over the live playfield (e.g. "STAGE X / Get Ready!"),
+ *  writes (cam_x & 7) to *bit_shift_out, and invalidates the back buffer so gameplay
+ *  cleanly repaints all tiles afterwards. Call right after scene_begin()+blit_wait(). */
+uint8_t *scene_stage_overlay_begin(int16_t cam_x, uint8_t *bit_shift_out);
 
 #endif

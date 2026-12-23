@@ -794,8 +794,9 @@ class Transcoder:
                     self.skip_insns.add(a)
                 elif 0xE83F <= a <= 0xE88C:
                     self.skip_insns.add(a)
-                # Skip vblank_wait ($EE1A..$EE26 and $EEF0..$EEF5) spin-waits + unused arcade palette RAM cycling ($EE35..$EEBC)!
-                elif 0xEE1C <= a <= 0xEE26 or 0xEE35 <= a <= 0xEEBC or 0xEEF2 <= a <= 0xEEF5:
+                # Skip vblank_wait ($EE1A..$EE26 and $EEF0..$EEF5) spin-waits + unused playfield/sprite palette cycling ($EE65..$EEBC);
+                # keep $EE35..$EE64 which rotates Text Palette Group 0 ($3A02..$3A0F) for the arcade HUD red-text shimmer!
+                elif 0xEE1C <= a <= 0xEE26 or 0xEE65 <= a <= 0xEEBC or 0xEEF2 <= a <= 0xEEF5:
                     self.skip_insns.add(a)
         else:
             # Sub CPU bit-exact 68000 fast-paths:
@@ -1408,8 +1409,8 @@ class Transcoder:
             if a == 0xAC70:
                 self.emit('\ttst.b\t_oscar_skip_sprdma')
                 self.emit('\tbne\tm_sprites_tick1')
-            # Mark HUD text palette dirty whenever palette_load ($E97C) runs
-            if a == 0xE97C:
+            # Mark HUD text palette dirty whenever palette_load ($E97C) or the 4-frame HUD shimmer ($EE3B) runs
+            if a in (0xE97C, 0xEE3B):
                 self.emit('\tst\t_oscar_pal_dirty')
             # Mark HUD text_ram dirty whenever any text helper runs or a register loads $2000-$27FF
             if not self._hud_dirty_marked and (a in (0xEDD3, 0xEDE0, 0xEF50, 0xF30A) or (

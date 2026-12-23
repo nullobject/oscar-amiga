@@ -182,7 +182,7 @@ static bool show_overlay_wait(uint16_t max_frames, bool allow_skip, uint8_t mode
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
   uint32_t hi = session_hi_bcd;
   uint16_t f = 0;
-  bool hud_active = (mode == WAIT_TITLE_ART || mode == WAIT_HISCORES);
+  bool hud_active = (mode == WAIT_HISCORES);
 
   /* Wait for any already-held start key to release briefly */
   while (allow_skip && f < 15 && !want_quit && (*ciaa_pra & 0x40)) {
@@ -423,11 +423,18 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
   }
 #endif
 
+  int16_t cam_x = (int16_t)oscar_scroll_x;
+  int16_t cam_y = (int16_t)(oscar_scroll_y + 8);
+  copper_palette(stage.pal);
+
 #if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)) || defined(SHOW_INTRO)
   if (!is_attract) {
-    /* Show authentic "STAGE X / Get Ready!" banner before playfield starts;
-     * the stage's real arcade BGM (0x29/0x2A/0x2B) queued by stage init plays immediately! */
-    overlay_draw_stage_intro(stage_num, oscar_ram[0x7D], read_score_bcd(0));
+    /* Show authentic "STAGE X / Get Ready! / PLAYER 1 / N OSCAR LEFT" directly over
+     * the rendered playfield (matching the arcade's text-layer overlay); the stage's
+     * real arcade BGM (0x29/0x2A/0x2B) queued by stage init plays immediately! */
+    scene_begin(cam_x, cam_y);
+    blit_wait();
+    overlay_draw_stage_intro(stage_num, oscar_ram[0x7D], stage.pal, cam_x);
     wait_line(DISPLAY_TOP - 16);
     custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
 #if defined(SHOW_INTRO)
@@ -435,12 +442,9 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
 #else
     show_overlay_wait(75, true, WAIT_PLAIN);
 #endif
-    copper_palette(stage.pal);
   }
 #endif
 
-  int16_t cam_x = (int16_t)oscar_scroll_x;
-  int16_t cam_y = (int16_t)(oscar_scroll_y + 8);
   for (short i = 0; i < 2; i++) {
     scene_begin(cam_x, cam_y);
     blit_wait();
@@ -668,9 +672,6 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
 #if !defined(NOHUD)
   hud_clear();
   for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
-  if (has_art) {
-    overlay_hud_title(session_hi_bcd, 1);
-  }
   for (short i = 0; i < 2; i++) {
     hud_draw();
     hud_flip();
@@ -1113,7 +1114,7 @@ int main(void) {
     uint16_t cur_line = clock_last;
     uint32_t vc = audio_vbl_count;
     if (!((uint32_t)(vc - vbl_prev) >= PICTURE_FRAMES &&
-          cur_line >= SYNC_LINE && cur_line <= 308)) {
+          cur_line >= SYNC_LINE && cur_line <= 300)) {
       while ((uint32_t)(vc - vbl_prev) < PICTURE_FRAMES) {
         uint32_t v2 = audio_vbl_count;
         if (v2 != vc) {
@@ -1122,15 +1123,15 @@ int main(void) {
         }
       }
       now = clock_tick();
-      if (!(clock_last >= SYNC_LINE && clock_last <= 308)) {
+      if (!(clock_last >= SYNC_LINE && clock_last <= 300)) {
         wait_line(SYNC_LINE);
         now = clock_tick();
       }
     }
-    scene_flip();
 #if !defined(NOHUD)
     hud_flip();
 #endif
+    scene_flip();
 
     uint32_t vbl_now = audio_vbl_count;
     uint32_t vbl_dt = vbl_now - vbl_prev;

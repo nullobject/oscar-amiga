@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Extract the authentic 1987 arcade "PSYCHO-NICS OSCAR" title screen artwork
+from the arcade ROMs and pack it into an LZSS-compressed Amiga OCS bitplane
+file (build/title.pak) for oscar-play.
+
+Usage: convert_title.py <romdir> <out.pak> [colours] [boot.state]
+
+Output format ('OTIT', big-endian):
+   0  'OTIT' (magic)
+   4  uint16 version (1), bpp (4 or 5)
+   8  uint16 width (256), height (240)
+  12  uint32 comp_bytes (0 = uncompressed raw, >0 = LZSS compressed length)
+  16  uint16 pal[32] (Amiga OCS 0x0RGB palette; index 0 is 0x000 black border)
+  80  bitplane data: 240 rows x bpp planes x 32 bytes (LZSS-compressed in-place)
+"""
+import os
+import struct
+import sys
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+from oscar_emu import Oscar
+
+
+def lzss_compress(data: bytes, tail_lit: int = 0, leave_tail_match: bool = False) -> bytes:
+    """12-bit distance (1..4096), 4-bit length (3..18) byte-flagged LZSS matching src/lzss_asm.s."""
+    n = len(data)
+    match_end = max(0, n - tail_lit)
+    out = bytearray()
+    head = {}
+    i = 0
+    while i < n:
+        flag_pos = len(out)
+        out.append(0)
+        flags = 0
+        for bit in range(8):
+            if i >= n:
+                break
+            best_len = 0
+            best_dist = 0
+            if i + 3 <= match_end:
+                cands = head.get(data[i:i + 3])
+                if cands:
+                    max_l = min(18, match_end - i)
+                    for pos in reversed(cands):
+                        dist = i - pos
+                        if dist > 4096:
+                            break
+                        l = 3
+                        while l < max_l and data[pos + l] == data[i + l]:
+                            l += 1
+                        if l > best_len:
+                            best_len = l
+                            best_dist = dist
+                            if l == max_l:
+                                break
+            if leave_tail_match and best_len > 3 and 0 < n - (i + best_len) < 3:
+                trim = 3 - (n - (i + best_len))
+                if best_len - trim >= 3:
+                    best_len -= trim
+            if best_len >= 3:
+                flags |= (1 << bit)
+                code = (((best_dist - 1) & 0xFFF) << 4) | (best_len - 3)
+                out.append((code >> 8) & 0xFF)
+                out.append(code & 0xFF)
+                for k in range(best_len):
+                    if i + k + 3 <= n:
+                        lst = head.setdefault(data[i + k:i + k + 3], [])
+                        lst.append(i + k)
+                        if len(lst) > 16:
+                            del lst[:-16]
+                i += best_len
+            else:
+                out.append(data[i])
+                if i + 3 <= n:
+                    lst = head.setdefault(data[i:i + 3], [])
+                    lst.append(i)
+                    if len(lst) > 16:
+                        del lst[:-16]
+                i += 1
+        out[flag_pos] = flags
+    return bytes(out)
+
+
+def lzss_verify_inplace(comp: bytes, raw: bytes) -> bool:
+    """Verify exact round-trip AND zero-overlap safety when comp is placed at end of raw buffer."""
+    n, m = len(raw), len(comp)
+    if m >= n:
+        return False
+    buf = bytearray(n)
+    src_base = n - m
+    buf[src_base:] = comp
+    si = src_base
+    di = 0
+    while di < n:
+        if di > si or si >= n:
+            return False
+        flags = buf[si]
+        si += 1
+        for _ in range(8):
+            if di >= n:
+                break
+            if flags & 1:
+                if di > si or si + 1 >= n:
+                    return False
+                tok = (buf[si] << 8) | buf[si + 1]
+                si += 2
+                dist = (tok >> 4) + 1
+                length = (tok & 15) + 3
+                for _ in range(length):
+                    if di >= si:
+                        return False
+                    buf[di] = buf[di - dist]
+                    di += 1
+            else:
+                if di > si or si >= n:
+                    return False
+                b = buf[si]
+                si += 1
+                buf[di] = b
+                di += 1
+            flags >>= 1
+    return bytes(buf) == raw
+
+
+def capture_arcade_title(romdir: str, boot_state: str | None) -> np.ndarray:
+    """Run the arcade ROM until the full 256x240 Psycho-Nics Oscar title screen is rendered."""
+    m = Oscar(romdir)
+    if boot_state and os.path.exists(boot_state):
+        m.restore(open(boot_state, 'rb').read())
+        max_frames = 350
+    else:
+        max_frames = 1000
+
+    for _ in range(max_frames):
+        m.run_frame()
+        # Title screen appears in attract mode (game_mode == 0) with 120 logo/fortress sprites;
+        # step 15 more frames so text_draw($0F) finishes drawing "DATA EAST / (C) 1987 DATA EAST CORPORATION".
+        if m.ram[0x15] == 0:
+            rgb, vis, raw, info = m.frame_rgb()
+            if info['nspr'] >= 100 and len(info['cells']) >= 100:
+                for _ in range(15):
+                    m.run_frame()
+                rgb, _, _, _ = m.frame_rgb()
+                return rgb
+    raise RuntimeError('Failed to capture arcade title screen frame')
+
+
+def quantize_ocs(rgb: np.ndarray, ncol: int) -> tuple[np.ndarray, np.ndarray]:
+    """Perceptually reduce the arcade title screen to `ncol` exact 12-bit OCS colors,
+    keeping index 0 = (0, 0, 0) so Amiga overscan borders stay cleanly black."""
+    ocs4 = np.clip(np.round(rgb.astype(np.float32) / 17.0), 0, 15).astype(np.int32)
+    flat = ocs4.reshape(-1, 3)
+    uniq, counts = np.unique(flat, axis=0, return_counts=True)
+
+    pool = [((int(c[0]), int(c[1]), int(c[2])), int(n))
+            for c, n in zip(uniq, counts) if not (c[0] == 0 and c[1] == 0 and c[2] == 0)]
+    want = ncol - 1
+
+    def dist2(a, b):
+        dr, dg, db = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+        return 2 * dr * dr + 4 * dg * dg + 3 * db * db
+
+    while len(pool) > want:
+        best = None
+        for i in range(len(pool)):
+            ci, ni = pool[i]
+            for j in range(i + 1, len(pool)):
+                cj, nj = pool[j]
+                d = dist2(ci, cj)
+                w = (ni * nj / (ni + nj)) ** 0.35
+                cost = d * w
+                if best is None or cost < best[0]:
+                    best = (cost, i, j)
+        _, i, j = best
+        ci, ni = pool[i]
+        cj, nj = pool[j]
+        ntot = ni + nj
+        cm = tuple(int(round((ci[k] * ni + cj[k] * nj) / ntot)) for k in range(3))
+        pool[i] = (cm, ntot)
+        pool.pop(j)
+
+    pal4 = np.zeros((32, 3), dtype=np.int32)
+    for k, (c, _) in enumerate(pool, start=1):
+        pal4[k] = c
+
+    active_pal = pal4[:ncol]
+    u_arr = uniq[:, None, :]
+    p_arr = active_pal[None, :, :]
+    diff = u_arr - p_arr
+    d2 = 2 * diff[..., 0] ** 2 + 4 * diff[..., 1] ** 2 + 3 * diff[..., 2] ** 2
+    u_to_p = np.argmin(d2, axis=1)
+
+    key_u = uniq[:, 0] * 256 + uniq[:, 1] * 16 + uniq[:, 2]
+    lut = np.zeros(4096, dtype=np.uint8)
+    lut[key_u] = u_to_p.astype(np.uint8)
+    keys = ocs4[..., 0] * 256 + ocs4[..., 1] * 16 + ocs4[..., 2]
+    idx = lut[keys]
+
+    pal12 = np.array([(int(r) << 8) | (int(g) << 4) | int(b) for r, g, b in pal4], dtype=np.uint16)
+    return idx, pal12
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit('usage: convert_title.py <romdir> <out.pak> [colours] [boot.state]')
+    romdir = sys.argv[1]
+    out_path = sys.argv[2]
+    ncol = int(sys.argv[3]) if len(sys.argv) > 3 else 32
+    boot_state = sys.argv[4] if len(sys.argv) > 4 else None
+    assert ncol in (16, 32), f'Unsupported colour count: {ncol}'
+    bpp = 4 if ncol == 16 else 5
+
+    rgb = capture_arcade_title(romdir, boot_state)
+    h, w, _ = rgb.shape
+    assert (w, h) == (256, 240), f'Unexpected title size {w}x{h}'
+
+    idx, pal12 = quantize_ocs(rgb, ncol)
+
+    # Interleaved row-major bitplanes: 240 rows x bpp planes x 32 bytes
+    raw = bytearray()
+    for y in range(h):
+        row = idx[y]
+        for p in range(bpp):
+            raw.extend(np.packbits((row >> p) & 1).tobytes())
+    raw_bytes = bytes(raw)
+    assert len(raw_bytes) == h * bpp * (w // 8)
+
+    comp = raw_bytes
+    use_lz = False
+    for tl, ltm in ((0, False), (0, True), (64, False), (64, True)):
+        c = lzss_compress(raw_bytes, tail_lit=tl, leave_tail_match=ltm)
+        if lzss_verify_inplace(c, raw_bytes):
+            comp = c
+            use_lz = True
+            break
+
+    head = b'OTIT' + struct.pack('>4HI', 1, bpp, w, h, len(comp) if use_lz else 0)
+    pal_bytes = struct.pack('>32H', *[int(x) for x in pal12])
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, 'wb') as f:
+        f.write(head + pal_bytes + comp)
+
+    print(f'{out_path}: {w}x{h} {bpp}bpp ({ncol} colours), {len(head)+len(pal_bytes)+len(comp)} bytes on disk '
+          f'({len(raw_bytes)} raw, lzss={use_lz})')
+
+
+if __name__ == '__main__':
+    main()

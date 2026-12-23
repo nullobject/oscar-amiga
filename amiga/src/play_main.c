@@ -4,12 +4,13 @@
  * 68000, translating live MXC06 sprite_ram -> Amiga bobs and text_ram -> copper
  * HUD strip on the 25 fps double-buffered OCS playfield (two game ticks per
  * picture). Supports all 8 stages (horizontal Stages 1-5 and vertical Stages
- * 6-8) with live disk stage loading on 1 MB Chip-only A500.
+ * 6-8), authentic arcade title artwork, high score table, and live arcade
+ * attract mode demos on 1 MB Chip-only A500.
  *
  * Controls:
  *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Fire, Button 2 = Power-Up
  *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
- *             Return / C / Right Alt = Power-Up, 1 = Restart,
+ *             Return / C / Right Alt = Power-Up, R / 1 = Restart,
  *             F1-F8 = Jump to Stage 1-8, P = Pause, M = Mute,
  *             I = Toggle Invincibility, Esc / LMB = Quit
  *
@@ -17,9 +18,13 @@
  *   -DAUTOPLAY         drive stage with autopilot for automated testing
  *   -DBENCH            run 550 pictures (1100 game ticks) with autopilot, write play_result.txt and exit
  *   -DTEST_ALL_STAGES  load and run every stage 1..8 (60 pictures each), log RAM & sprites to play_result.txt
+ *   -DTEST_ATTRACT     run 120 pictures of each arcade attract stage (1, 3, 5, 7), log to play_result.txt
  *   -DSTART_STAGE=n    start directly on stage n (1..8)
  *   -DINVINCIBLE       start with arcade invincibility DIP switch enabled (toggleable live with I)
  *   -DFREEZE=n         stop after n game ticks (for screenshot capture)
+ *   -DSHOW_TITLE       hold on authentic Title Screen (for screenshot capture)
+ *   -DSHOW_HISCORES    hold on arcade High Score + Controls screen (for screenshot capture)
+ *   -DSHOW_INTRO       hold on Stage 1 Intro screen (for screenshot capture)
  */
 #include <clib/exec_protos.h>
 #include <clib/graphics_protos.h>
@@ -54,6 +59,7 @@ extern int16_t oscar_idle_override, oscar_idle_sub_override;
 extern const uint8_t *oscar_stage_bank;
 
 extern void oscar_init_1p(void);
+extern void oscar_init_attract_stage(__reg("d0") uint8_t stage_idx);
 extern void oscar_stage_vars_init_c(void);
 extern void oscar_stage_advance_c(void);
 extern void oscar_run_frame(void);
@@ -62,6 +68,12 @@ extern void oscar_run_frame(void);
 #define FRAME_LINES 313
 #define PICTURE_FRAMES 2
 #define BUDGET (PICTURE_FRAMES * FRAME_LINES)
+
+/* Arcade attract mode: 4 scripted demos (Stages 1, 3, 5, 7 -> du10 $8117). */
+static const uint8_t attract_stages[4] = { 1, 3, 5, 7 };
+#define ATTRACT_TITLE_VBLS   400   /* ~8 s on authentic arcade title artwork */
+#define ATTRACT_HISCORE_VBLS 300   /* ~6 s on high score & controls table */
+#define ATTRACT_MAX_TICKS    1500  /* ~30 s safety cap per attract demo */
 
 static uint32_t clock_lines;
 static uint16_t clock_last;
@@ -83,6 +95,12 @@ static uint8_t invincible_on = 1;
 #else
 static uint8_t invincible_on = 0;
 #endif
+
+static uint8_t cur_stage = 1;
+static uint8_t attract_mode = 0;
+static uint8_t attract_step = 0;
+static uint32_t session_hi_bcd = 0x006809UL;
+static uint8_t session_hi_stage = 0;
 
 static void poll_keyboard(void) {
   volatile uint8_t *ciaa_sdr = (volatile uint8_t *)0xbfec01;
@@ -119,32 +137,79 @@ static uint32_t read_score_bcd(uint16_t ofs) {
   return ((uint32_t)oscar_ram[ofs] << 16) | ((uint32_t)oscar_ram[ofs + 1] << 8) | oscar_ram[ofs + 2];
 }
 
+static void write_hiscore_bcd(uint32_t bcd) {
+  oscar_ram[6] = (uint8_t)((bcd >> 16) & 0xFF);
+  oscar_ram[7] = (uint8_t)((bcd >> 8) & 0xFF);
+  oscar_ram[8] = (uint8_t)(bcd & 0xFF);
+}
+
+static void update_session_hi(void) {
+  uint32_t s = read_score_bcd(0);
+  if (s > session_hi_bcd) {
+    session_hi_bcd = s;
+    session_hi_stage = cur_stage;
+  }
+  uint32_t h = read_score_bcd(6);
+  if (h > session_hi_bcd) {
+    session_hi_bcd = h;
+  }
+}
+
 static bool any_start_pressed(void) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
   poll_keyboard();
   if (!(*ciaa_pra & 0x80)) return true; /* Joy Fire */
-  if (key_state[0x63] || key_state[0x31] || key_state[0x40] || key_state[0x32] || key_state[0x44]) return true;
+  if (key_state[0x63] || key_state[0x31] || key_state[0x40] || key_state[0x32] ||
+      key_state[0x44] || key_state[0x33] || key_state[0x64] || key_state[0x67]) return true;
   return false;
 }
 
-static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_title) {
+enum WaitMode {
+  WAIT_PLAIN = 0,
+  WAIT_TITLE_ART = 1,
+  WAIT_TITLE_TEXT = 2,
+  WAIT_HISCORES = 3
+};
+
+/* Waits up to max_frames VBLs (0 = forever) on an overlay screen.
+ * Returns true if skipped by user pressing Start or F1-F8, false on timeout or quit. */
+static bool show_overlay_wait(uint16_t max_frames, bool allow_skip, uint8_t mode) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
-  uint32_t hi = read_score_bcd(6);
-  if (hi == 0) hi = 0x006809UL;
+  uint32_t hi = session_hi_bcd;
   uint16_t f = 0;
+  bool hud_active = (mode == WAIT_TITLE_ART || mode == WAIT_HISCORES);
+
   /* Wait for any already-held start key to release briefly */
-  while (allow_skip && f < 10 && !want_quit && (*ciaa_pra & 0x40)) {
+  while (allow_skip && f < 15 && !want_quit && (*ciaa_pra & 0x40)) {
     wait_line(SYNC_LINE);
+#if !defined(NOHUD)
+    if (hud_active) {
+      hud_draw();
+      hud_flip();
+    }
+#endif
     wait_line_leave(SYNC_LINE);
     if (!any_start_pressed()) break;
     f++;
   }
+
   f = 0;
   while (!want_quit && (*ciaa_pra & 0x40)) {
     wait_line(SYNC_LINE);
-    if (is_title && f > 0 && (f % 20) == 0) {
-      overlay_draw_title(hi, (uint8_t)(((f / 20) & 1) == 0));
+    if (f > 0 && (f % 20) == 0) {
+      uint8_t blink = (uint8_t)(((f / 20) & 1) == 0);
+      if (mode == WAIT_TITLE_TEXT) {
+        overlay_draw_title(hi, blink);
+      } else if (hud_active) {
+        overlay_hud_title(hi, blink);
+      }
     }
+#if !defined(NOHUD)
+    if (hud_active) {
+      hud_draw();
+      hud_flip();
+    }
+#endif
     wait_line_leave(SYNC_LINE);
     if (want_mute) {
       want_mute = 0;
@@ -156,13 +221,12 @@ static void show_overlay_wait(uint16_t max_frames, bool allow_skip, bool is_titl
       oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
       audio_play(0x0E); /* crisp bell blip */
     }
-    if (allow_skip && (any_start_pressed() || want_stage)) break;
+    if (allow_skip && (any_start_pressed() || want_stage)) return true;
     f++;
-    if (max_frames && f >= max_frames) break;
+    if (max_frames && f >= max_frames) return false;
   }
+  return false;
 }
-
-static uint8_t cur_stage = 1;
 
 static uint8_t read_live_in0(uint32_t tick) {
 #if defined(AUTOPLAY) || defined(BENCH) || defined(TEST_ALL_STAGES)
@@ -176,6 +240,7 @@ static uint8_t read_live_in0(uint32_t tick) {
   return (uint8_t)(0xFF ^ bits);
 #else
   poll_keyboard();
+  if (attract_mode) return 0xFF;
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
   uint16_t joy = custom.joy1dat;
   uint8_t bits = 0;
@@ -208,6 +273,7 @@ static uint8_t pending_stage_change;
 static uint8_t pending_keep_player;
 static uint8_t pending_game_over;
 static uint8_t pending_stage_clear;
+static uint8_t pending_attract_next;
 
 static void shutdown_display(struct View *old_view, uint16_t old_dma) {
   audio_cleanup();
@@ -227,10 +293,22 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   oscar_skip_sprdma = skip_dma;
   oscar_run_frame();
 
-  /* Handle death respawn / stage clear advancement cleanly */
   uint8_t flags = oscar_ram[0x7B];
+  if (attract_mode) {
+    if (flags & 0x80) {
+      if (++oscar_ram[0x28] >= 0xC0) pending_attract_next = 1;
+    } else if (flags & 0x40) {
+      if (++oscar_ram[0x29] >= 0x40) pending_attract_next = 1;
+    } else if (oscar_ram[0x67] == 0xFF || tick >= ATTRACT_MAX_TICKS) {
+      pending_attract_next = 1;
+    }
+    return;
+  }
+
+  /* Handle death respawn / stage clear advancement cleanly */
   if (flags & 0x80) {
     if (++oscar_ram[0x28] >= 0xC0) {
+      update_session_hi();
       if (oscar_ram[0x7D] == 0) {
         pending_game_over = 1;
         pending_stage_change = 1;
@@ -243,6 +321,7 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
     }
   } else if (flags & 0x40) {
     if (++oscar_ram[0x29] >= 0x80) {
+      update_session_hi();
       pending_stage_clear = 1;
       if (cur_stage < 8) {
         pending_stage_change = (uint8_t)(cur_stage + 1);
@@ -255,42 +334,56 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   }
 }
 
-static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct StageChip *schip, uint32_t *flipped_out) {
+static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attract,
+                            struct StageChip *schip, uint32_t *flipped_out) {
   audio_stop();
-  bool ok = false;
-  for (;;) {
-    disk_begin();
-    ok = stage_change(&stage, stage_num, schip);
-    disk_end();
-    custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
-    if (ok) break;
-#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
-    /* If the pack file could not be opened, it's on the other floppy: prompt for disk swap! */
-    if (stage_not_found && !want_quit) {
-      overlay_draw_insert_disk((uint8_t)(stage_num <= 4 ? 1 : 2));
-      wait_line(DISPLAY_TOP - 16);
-      custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
-      audio_play(0x0E);
-      show_overlay_wait(0, true, false);
-      if (want_quit || !(*(volatile uint8_t *)0xbfe001 & 0x40)) return false;
-      continue;
-    }
+  /* Fast-start: if starting 1P on a stage already resident in Chip RAM (e.g. pressing
+   * Fire while watching Stage 1 attract mode), skip reloading the pack from disk! */
+  bool reuse_loaded = (!is_attract && !keep_player &&
+                       stage.number == stage_num && stage.spr_lut && stage.rom_bank);
+  bool ok = reuse_loaded;
+  if (!reuse_loaded) {
+    for (;;) {
+      disk_begin();
+      ok = stage_change(&stage, stage_num, schip);
+      disk_end();
+      custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
+      if (ok) break;
+#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+      /* Never pop up a disk-swap prompt during attract mode; just skip unavailable disk stages! */
+      if (!is_attract && stage_not_found && !want_quit) {
+        overlay_draw_insert_disk((uint8_t)(stage_num <= 4 ? 1 : 2));
+        wait_line(DISPLAY_TOP - 16);
+        custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+        audio_play(0x0E);
+        show_overlay_wait(0, true, WAIT_PLAIN);
+        if (want_quit || !(*(volatile uint8_t *)0xbfe001 & 0x40)) return false;
+        continue;
+      }
 #endif
-    break;
+      break;
+    }
+  } else {
+    copper_palette(stage.pal);
   }
   if (!ok || !stage.spr_lut || !stage.rom_bank) return false;
 
   cur_stage = stage_num;
+  attract_mode = is_attract ? 1 : 0;
+  pending_attract_next = 0;
   oscar_stage_bank = stage.rom_bank;
   oscar_live_nocopy = 1;
   oscar_dsw0 = 0x7F;
-  oscar_dsw1 = invincible_on ? 0xBF : 0xFF; /* bit 6 low = arcade invincibility DIP */
+  oscar_dsw1 = is_attract ? 0xFF : (invincible_on ? 0xBF : 0xFF);
   oscar_in0 = oscar_in1 = 0xFF;
   oscar_in2 = 0x7F;
   oscar_idle_override = -1;
   oscar_idle_sub_override = -1;
 
-  if (keep_player) {
+  if (is_attract) {
+    oscar_init_attract_stage((uint8_t)(stage_num - 1));
+    write_hiscore_bcd(session_hi_bcd);
+  } else if (keep_player) {
     oscar_ram[0x7F] = (uint8_t)(stage_num - 1);
     oscar_ram[0x80] = (uint8_t)((stage_num - 1) * 2);
     oscar_ram[0x7B] &= (uint8_t)~0xC0;
@@ -298,6 +391,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
     oscar_stage_advance_c();
   } else {
     oscar_init_1p();
+    write_hiscore_bcd(session_hi_bcd);
     if (stage_num > 1) {
       oscar_ram[0x7F] = (uint8_t)(stage_num - 1);
       oscar_ram[0x80] = (uint8_t)((stage_num - 1) * 2);
@@ -314,24 +408,27 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
   for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
   hud_sync_reset();
   hud_sync_ram(oscar_ram);
+  if (is_attract) overlay_hud_attract_banner(1);
   for (short i = 0; i < 2; i++) {
     hud_draw();
     hud_flip();
   }
 #endif
 
-#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)) || defined(SHOW_INTRO)
-  /* Show authentic "STAGE X / Get Ready!" banner before playfield starts;
-   * the stage's real arcade BGM (0x29/0x2A/0x2B) queued by stage init plays immediately! */
-  overlay_draw_stage_intro(stage_num, oscar_ram[0x7D], read_score_bcd(0));
-  wait_line(DISPLAY_TOP - 16);
-  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)) || defined(SHOW_INTRO)
+  if (!is_attract) {
+    /* Show authentic "STAGE X / Get Ready!" banner before playfield starts;
+     * the stage's real arcade BGM (0x29/0x2A/0x2B) queued by stage init plays immediately! */
+    overlay_draw_stage_intro(stage_num, oscar_ram[0x7D], read_score_bcd(0));
+    wait_line(DISPLAY_TOP - 16);
+    custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
 #if defined(SHOW_INTRO)
-  show_overlay_wait(0, false, false);
+    show_overlay_wait(0, false, WAIT_PLAIN);
 #else
-  show_overlay_wait(75, true, false);
+    show_overlay_wait(75, true, WAIT_PLAIN);
 #endif
-  copper_palette(stage.pal);
+    copper_palette(stage.pal);
+  }
 #endif
 
   int16_t cam_x = (int16_t)oscar_scroll_x;
@@ -348,6 +445,130 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, struct Stage
   *flipped_out = clock_tick();
   return true;
 }
+
+enum TitleResult {
+  TITLE_QUIT = 0,
+  TITLE_START_GAME = 1,
+  TITLE_ENTER_ATTRACT = 2
+};
+
+#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
+/* Displays the authentic arcade Title Screen artwork followed by the arcade High Score
+ * & Controls screen. Returns TITLE_START_GAME if the player pressed Start / F1-F8,
+ * TITLE_ENTER_ATTRACT when idle timeout expires, or TITLE_QUIT on Esc / LMB. */
+static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
+  volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
+  audio_stop();
+  /* Unload any active stage so 518 KB Chip RAM is free for title decompression */
+  stage_unload(&stage);
+  want_restart = 0;
+  want_pause = 0;
+
+#if defined(SHOW_HISCORES)
+  audio_vbl_install();
+#if !defined(NOHUD)
+  hud_clear();
+  overlay_hud_title(session_hi_bcd, 1);
+  for (short i = 0; i < 2; i++) {
+    hud_draw();
+    hud_flip();
+  }
+#endif
+  overlay_draw_hiscores(session_hi_bcd, session_hi_stage);
+  wait_line(DISPLAY_TOP - 16);
+  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+  show_overlay_wait(0, false, WAIT_HISCORES);
+  return TITLE_QUIT;
+#else
+  disk_begin();
+  bool has_art = overlay_load_title();
+  disk_end();
+  custom.potgo = 0xFF00;
+
+#if !defined(NOHUD)
+  hud_clear();
+  if (has_art) {
+    overlay_hud_title(session_hi_bcd, 1);
+  } else {
+    for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
+  }
+  for (short i = 0; i < 2; i++) {
+    hud_draw();
+    hud_flip();
+  }
+#endif
+  if (!has_art) {
+    overlay_draw_title(session_hi_bcd, 1);
+  }
+
+  wait_line(DISPLAY_TOP - 16);
+  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
+  if (first_boot) audio_play(0x30);
+
+#if defined(SHOW_TITLE)
+  show_overlay_wait(0, false, has_art ? WAIT_TITLE_ART : WAIT_TITLE_TEXT);
+  return TITLE_QUIT;
+#else
+  bool started = show_overlay_wait(ATTRACT_TITLE_VBLS, true, has_art ? WAIT_TITLE_ART : WAIT_TITLE_TEXT);
+  if (want_quit || !(*ciaa_pra & 0x40)) return TITLE_QUIT;
+  if (started) {
+    *start_stage_out = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
+    want_stage = 0;
+    return TITLE_START_GAME;
+  }
+
+  /* Idle timeout on title artwork -> show authentic arcade High Score & Controls screen */
+#if !defined(NOHUD)
+  overlay_hud_title(session_hi_bcd, 1);
+#endif
+  overlay_draw_hiscores(session_hi_bcd, session_hi_stage);
+  started = show_overlay_wait(ATTRACT_HISCORE_VBLS, true, WAIT_HISCORES);
+  if (want_quit || !(*ciaa_pra & 0x40)) return TITLE_QUIT;
+  if (started) {
+    *start_stage_out = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
+    want_stage = 0;
+    return TITLE_START_GAME;
+  }
+  return TITLE_ENTER_ATTRACT;
+#endif
+#endif
+}
+
+/* Attempts to load the next available attract stage starting from attract_step.
+ * Returns true if a demo stage was loaded, false if the cycle finished (return to title). */
+static bool start_next_attract_demo(struct StageChip *schip, uint32_t *flipped_out) {
+  while (attract_step < 4) {
+    uint8_t stg = attract_stages[attract_step++];
+    if (load_live_stage(stg, 0, true, schip, flipped_out)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Runs the Title -> High Score -> Attract Demo loop until the player starts a game,
+ * an attract demo loads, or the user quits. Returns false on quit/failure. */
+static bool enter_title_or_attract(bool first_boot, struct StageChip *schip, uint32_t *flipped_out) {
+  volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
+  while (!want_quit && (*ciaa_pra & 0x40)) {
+    uint8_t ns = 1;
+    uint8_t tres = run_title_sequence(first_boot, &ns);
+    first_boot = false;
+    if (tres == TITLE_QUIT) {
+      want_quit = 1;
+      return false;
+    }
+    if (tres == TITLE_START_GAME) {
+      return load_live_stage(ns, 0, false, schip, flipped_out);
+    }
+    attract_step = 0;
+    if (start_next_attract_demo(schip, flipped_out)) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif
 
 int main(void) {
   struct View *old_view = GfxBase->ActiView;
@@ -391,44 +612,26 @@ int main(void) {
 #else
   uint8_t start_stage = 1;
 #endif
+  struct StageChip schip;
+  uint32_t flipped = 0;
 
-#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE)
-  /* Show full-screen Title Screen before loading Stage 1 */
-  audio_vbl_install();
-#if !defined(NOHUD)
-  hud_clear();
-  for (uint16_t i = 1; i < 32; i++) hud_colour(i, 0);
-  for (short i = 0; i < 2; i++) {
-    hud_draw();
-    hud_flip();
-  }
-#endif
-  overlay_draw_title(0x006809UL, 1);
-  wait_line(DISPLAY_TOP - 16);
-  custom.dmacon = DMAF_SETCLR | DMAF_RASTER;
-  audio_play(0x30);
-#if defined(SHOW_TITLE)
-  show_overlay_wait(0, false, false);
-#else
-  show_overlay_wait(0, true, true);
-#endif
-  if (want_stage >= 1 && want_stage <= 8) {
-    start_stage = want_stage;
-    want_stage = 0;
-  }
-  if (want_quit || !(*ciaa_pra & 0x40)) {
+#if (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
+  ok = enter_title_or_attract(true, &schip, &flipped);
+  if (!ok && (want_quit || !(*ciaa_pra & 0x40))) {
     shutdown_display(old_view, old_dma);
+    stage_unload(&stage);
 #if !defined(NOHUD)
     hud_cleanup();
 #endif
     scene_cleanup();
     return 0;
   }
+#elif defined(TEST_ATTRACT)
+  attract_step = 0;
+  ok = load_live_stage(attract_stages[0], 0, true, &schip, &flipped);
+#else
+  ok = load_live_stage(start_stage, 0, false, &schip, &flipped);
 #endif
-
-  struct StageChip schip;
-  uint32_t flipped = 0;
-  ok = load_live_stage(start_stage, 0, &schip, &flipped);
   if (!ok) {
     shutdown_display(old_view, old_dma);
     stage_unload(&stage);
@@ -480,6 +683,21 @@ int main(void) {
   }
   uint32_t stage_pics = 0, stage_bobs = 0, stage_miss0 = 0;
   uint8_t test_idx = 0;
+#elif defined(TEST_ATTRACT)
+  struct AttractTestLog {
+    uint8_t ok, stage_num, demo_pos;
+    uint32_t chip_free, bobs, missing;
+    uint16_t sx, sy, px, py;
+  } alog[4];
+  for (short i = 0; i < 4; i++) {
+    alog[i].ok = 0;
+    alog[i].stage_num = attract_stages[i];
+    alog[i].demo_pos = 0;
+    alog[i].chip_free = alog[i].bobs = alog[i].missing = 0;
+    alog[i].sx = alog[i].sy = alog[i].px = alog[i].py = 0;
+  }
+  uint32_t at_pics = 0, at_bobs = 0, at_miss0 = 0;
+  uint8_t at_idx = 0;
 #endif
 
   while (!want_quit && (*ciaa_pra & 0x40)) {
@@ -490,78 +708,127 @@ int main(void) {
     if (want_invincible) {
       want_invincible = 0;
       invincible_on ^= 1;
-      oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
+      if (!attract_mode) oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
       audio_play(0x0E);
     }
-    if (want_pause) {
-      want_pause = 0;
-      audio_pause(true);
-      while (!want_pause && !want_quit && (*ciaa_pra & 0x40)) {
-        wait_line(SYNC_LINE);
-        wait_line_leave(SYNC_LINE);
-        poll_keyboard();
-        if (want_mute) {
-          want_mute = 0;
-          audio_toggle_mute();
-        }
-        if (want_invincible) {
-          want_invincible = 0;
-          invincible_on ^= 1;
-          oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
-        }
-        if (want_restart || want_stage) break;
+
+#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+    if (attract_mode) {
+      /* Pressing Start (Fire / Space / Enter / etc.) or F1-F8 during attract mode starts a real game! */
+      if (any_start_pressed() || want_stage) {
+        uint8_t ns = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
+        want_stage = 0;
+        want_restart = 0;
+        want_pause = 0;
+        if (!load_live_stage(ns, 0, false, &schip, &flipped)) break;
+        vbl_prev = audio_vbl_count;
+        tick = 2;
+        continue;
       }
-      want_pause = 0;
-      audio_pause(false);
-      audio_play(0x0E);
-      clock_tick();
-      flipped = clock_tick();
-      vbl_prev = audio_vbl_count;
+      if (pending_attract_next) {
+        pending_attract_next = 0;
+        if (start_next_attract_demo(&schip, &flipped)) {
+          vbl_prev = audio_vbl_count;
+          tick = 2;
+          continue;
+        }
+        /* Finished all available attract demos -> cycle back to Title Screen & High Scores */
+        if (!enter_title_or_attract(false, &schip, &flipped)) break;
+        vbl_prev = audio_vbl_count;
+        tick = 2;
+        continue;
+      }
     }
-    if (want_restart) {
-      want_restart = 0;
-      if (!load_live_stage(cur_stage, 0, &schip, &flipped)) break;
-      vbl_prev = audio_vbl_count;
-      tick = 2;
-    }
-    if (want_stage) {
-      uint8_t ns = want_stage;
-      want_stage = 0;
-      if (ns >= 1 && ns <= 8) {
-        if (!load_live_stage(ns, 0, &schip, &flipped)) break;
+#endif
+
+    if (!attract_mode) {
+      if (want_pause) {
+        want_pause = 0;
+        audio_pause(true);
+        while (!want_pause && !want_quit && (*ciaa_pra & 0x40)) {
+          wait_line(SYNC_LINE);
+          wait_line_leave(SYNC_LINE);
+          poll_keyboard();
+          if (want_mute) {
+            want_mute = 0;
+            audio_toggle_mute();
+          }
+          if (want_invincible) {
+            want_invincible = 0;
+            invincible_on ^= 1;
+            oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
+          }
+          if (want_restart || want_stage) break;
+        }
+        want_pause = 0;
+        audio_pause(false);
+        audio_play(0x0E);
+        clock_tick();
+        flipped = clock_tick();
+        vbl_prev = audio_vbl_count;
+      }
+      if (want_restart) {
+        want_restart = 0;
+        if (!load_live_stage(cur_stage, 0, false, &schip, &flipped)) break;
+        vbl_prev = audio_vbl_count;
+        tick = 2;
+      }
+      if (want_stage) {
+        uint8_t ns = want_stage;
+        want_stage = 0;
+        if (ns >= 1 && ns <= 8) {
+          if (!load_live_stage(ns, 0, false, &schip, &flipped)) break;
+          vbl_prev = audio_vbl_count;
+          tick = 2;
+        }
+      }
+      if (pending_stage_change) {
+        uint8_t ns = pending_stage_change;
+        uint8_t kp = pending_keep_player;
+#if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+        uint8_t was_go = pending_game_over;
+        uint8_t was_cl = pending_stage_clear;
+#endif
+        pending_stage_change = 0;
+        pending_keep_player = 0;
+        pending_game_over = 0;
+        pending_stage_clear = 0;
+#if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+        if (was_go) {
+          update_session_hi();
+          overlay_draw_game_over(read_score_bcd(0), session_hi_bcd);
+          audio_play(0x30); /* real arcade Game Over jingle */
+          bool cont = show_overlay_wait(180, true, WAIT_PLAIN);
+          if (want_quit || !(*ciaa_pra & 0x40)) break;
+#if !defined(AUTOPLAY) && !defined(START_STAGE) && !defined(SHOW_INTRO)
+          if (!cont) {
+            /* Player didn't press continue -> return cleanly to Title Screen & Attract Mode */
+            if (!enter_title_or_attract(false, &schip, &flipped)) break;
+            vbl_prev = audio_vbl_count;
+            tick = 2;
+            continue;
+          }
+#else
+          (void)cont;
+#endif
+          if (want_stage >= 1 && want_stage <= 8) {
+            ns = want_stage;
+            want_stage = 0;
+          }
+        } else if (was_cl) {
+          overlay_draw_stage_clear(cur_stage, read_score_bcd(0));
+          audio_play(0x2E); /* real arcade Stage Clear fanfare */
+          show_overlay_wait(110, true, WAIT_PLAIN);
+        }
+#endif
+        if (!load_live_stage(ns, kp, false, &schip, &flipped)) break;
         vbl_prev = audio_vbl_count;
         tick = 2;
       }
     }
-    if (pending_stage_change) {
-      uint8_t ns = pending_stage_change;
-      uint8_t kp = pending_keep_player;
-#if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
-      uint8_t was_go = pending_game_over;
-      uint8_t was_cl = pending_stage_clear;
-#endif
-      pending_stage_change = 0;
-      pending_keep_player = 0;
-      pending_game_over = 0;
-      pending_stage_clear = 0;
-#if !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(FREEZE)
-      if (was_go) {
-        overlay_draw_game_over(read_score_bcd(0), read_score_bcd(6));
-        audio_play(0x30); /* real arcade Game Over jingle */
-        show_overlay_wait(140, true, false);
-      } else if (was_cl) {
-        overlay_draw_stage_clear(cur_stage, read_score_bcd(0));
-        audio_play(0x2E); /* real arcade Stage Clear fanfare */
-        show_overlay_wait(110, true, false);
-      }
-#endif
-      if (!load_live_stage(ns, kp, &schip, &flipped)) break;
-      vbl_prev = audio_vbl_count;
-      tick = 2;
-    }
 
-    /* Mix raster beam into arcade RNG */
-    oscar_ram[0x1D] ^= (uint8_t)BEAM_LINE();
+    /* Mix raster beam into arcade RNG (kept deterministic in attract mode so arcade demo scripts stay in sync!) */
+    if (!attract_mode) oscar_ram[0x1D] ^= (uint8_t)BEAM_LINE();
 
     /* Tick 1 (logic only: skips sprites_build & sprite DMA) */
     uint32_t tl0 = clock_tick();
@@ -588,6 +855,9 @@ int main(void) {
     uint32_t td0 = clock_tick();
 #if !defined(NOHUD)
     hud_sync_ram(oscar_ram);
+    if (attract_mode) {
+      overlay_hud_attract_banner((uint8_t)((pictures >> 4) & 1));
+    }
     hud_draw_limit(12);
 #endif
     uint32_t th1 = clock_tick();
@@ -603,14 +873,7 @@ int main(void) {
     uint16_t draw_lines = (uint16_t)(clock_tick() - td0);
 
     /* Flip on SYNC_LINE once the previous picture has stayed up PICTURE_FRAMES
-     * hardware VBlanks (tracked by the 50 Hz audio_vbl_isr counter).
-     * Using audio_vbl_count instead of clock_tick() avoids a wrap-around race
-     * when a picture finishes right at SYNC_LINE (~298..299 lines) and
-     * wait_line(SYNC_LINE) spins 312 lines without clock_tick() seeing it,
-     * which previously caused spurious 3-VBL drops on ~300-line frames.
-     * If a busy frame already reached PICTURE_FRAMES VBlanks and is slightly
-     * past SYNC_LINE (lines 294..308, still before copper restarts at line 0),
-     * flip immediately instead of spinning a whole extra frame. */
+     * hardware VBlanks (tracked by the 50 Hz audio_vbl_isr counter). */
     uint32_t now = clock_tick();
     uint16_t cur_line = clock_last;
     uint32_t vc = audio_vbl_count;
@@ -683,7 +946,29 @@ int main(void) {
       stage_pics = 0;
       stage_bobs = 0;
       stage_miss0 = sprites_missing;
-      if (!load_live_stage((uint8_t)(test_idx + 1), 0, &schip, &flipped)) break;
+      if (!load_live_stage((uint8_t)(test_idx + 1), 0, false, &schip, &flipped)) break;
+      vbl_prev = audio_vbl_count;
+      tick = 2;
+    }
+#elif defined(TEST_ATTRACT)
+    at_pics++;
+    at_bobs += nbobs;
+    if (at_pics >= 120) {
+      alog[at_idx].ok = 1;
+      alog[at_idx].demo_pos = oscar_ram[0x65];
+      alog[at_idx].chip_free = schip.free_loaded;
+      alog[at_idx].bobs = at_bobs;
+      alog[at_idx].missing = sprites_missing - at_miss0;
+      alog[at_idx].sx = oscar_scroll_x;
+      alog[at_idx].sy = oscar_scroll_y;
+      alog[at_idx].px = (uint16_t)(((uint16_t)oscar_ram[0x21] << 8) | oscar_ram[0x22]);
+      alog[at_idx].py = (uint16_t)(((uint16_t)oscar_ram[0x1E] << 8) | oscar_ram[0x1F]);
+      at_idx++;
+      if (at_idx >= 4) break;
+      at_pics = 0;
+      at_bobs = 0;
+      at_miss0 = sprites_missing;
+      if (!load_live_stage(attract_stages[at_idx], 0, true, &schip, &flipped)) break;
       vbl_prev = audio_vbl_count;
       tick = 2;
     }
@@ -742,6 +1027,13 @@ int main(void) {
               (unsigned long)slog[i].stage_chip, (unsigned long)slog[i].stage_any,
               (unsigned long)slog[i].bobs, (unsigned long)slog[i].missing,
               (unsigned)slog[i].sx, (unsigned)slog[i].sy, (unsigned)slog[i].px, (unsigned)slog[i].py);
+    }
+#elif defined(TEST_ATTRACT)
+    for (short i = 0; i < 4; i++) {
+      fprintf(out, "attract %d (stage %u): ok=%u demo_pos=$%02X chip_free=%lu bobs=%lu missing=%lu scroll=(%u,%u) player=(%u,%u)\n",
+              i, (unsigned)alog[i].stage_num, (unsigned)alog[i].ok, (unsigned)alog[i].demo_pos,
+              (unsigned long)alog[i].chip_free, (unsigned long)alog[i].bobs, (unsigned long)alog[i].missing,
+              (unsigned)alog[i].sx, (unsigned)alog[i].sy, (unsigned)alog[i].px, (unsigned)alog[i].py);
     }
 #endif
     fclose(out);

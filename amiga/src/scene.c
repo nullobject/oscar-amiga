@@ -55,7 +55,7 @@
 #include "copper.h"
 #include "scene.h"
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 
 #define BUF_STRIDE (BUF_WORDS * 2)
 #define DRAW_LEFT 2                    // window columns left of the fetch
@@ -94,17 +94,17 @@ struct FrontPtrs {
 #define MAX_FRONT 192
 #define FRONT_SOLID 0x8000
 
-void bobs_draw(__reg("a0") const uint16_t *records, __reg("d0") uint16_t count);
-void bobs_erase(__reg("a0") struct Rect *first, __reg("a1") struct Rect *end, __reg("d0") int32_t clean_delta,
-                __reg("a2") uint8_t *window);
-void front_draw(__reg("a0") struct FrontCell *first, __reg("a1") struct FrontCell *end);
-void tiles_run(__reg("a0") const uint16_t *cells, __reg("a1") uint8_t *dst, __reg("a2") const uint8_t *bank,
-               __reg("d0") uint16_t count, __reg("d1") int32_t cell_step, __reg("d2") int32_t dst_step);
-void buf_copy(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint16_t words,
-              __reg("d1") uint16_t plane_rows);
+void bobs_draw(REG("a0", const uint16_t *records), REG("d0", uint16_t count));
+void bobs_erase(REG("a0", struct Rect *first), REG("a1", struct Rect *end), REG("d0", int32_t clean_delta),
+                REG("a2", uint8_t *window));
+void front_draw(REG("a0", struct FrontCell *first), REG("a1", struct FrontCell *end));
+void tiles_run(REG("a0", const uint16_t *cells), REG("a1", uint8_t *dst), REG("a2", const uint8_t *bank),
+               REG("d0", uint16_t count), REG("d1", int32_t cell_step), REG("d2", int32_t dst_step));
+void buf_copy(REG("a0", const uint8_t *src), REG("a1", uint8_t *dst), REG("d0", uint16_t words),
+              REG("d1", uint16_t plane_rows));
 void blits_finish(void);
-void bob_hflip_into(__reg("a0") const struct BobInfo *src, __reg("a1") struct BobInfo *dst,
-                    __reg("a2") uint8_t *chip_dst);
+void bob_hflip_into(REG("a0", const struct BobInfo *src), REG("a1", struct BobInfo *dst),
+                    REG("a2", uint8_t *chip_dst));
 
 // These are defined in bobs.s, next to each other, so that it can reach them
 // all from one address register.

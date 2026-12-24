@@ -49,7 +49,7 @@
 #include "sprites.h"
 #include "stage.h"
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 extern struct GfxBase *GfxBase;
 
 /* Transcoded 6809->68000 game logic interface (game_rt.s) */
@@ -62,7 +62,7 @@ extern int16_t oscar_idle_override, oscar_idle_sub_override;
 extern const uint8_t *oscar_stage_bank;
 
 extern void oscar_init_1p(void);
-extern void oscar_init_attract_stage(__reg("d0") uint8_t stage_idx);
+extern void oscar_init_attract_stage(REG("d0", uint8_t stage_idx));
 extern void oscar_stage_vars_init_c(void);
 extern void oscar_stage_advance_c(void);
 extern void oscar_run_frame(void);

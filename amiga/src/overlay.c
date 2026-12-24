@@ -16,10 +16,10 @@
 #include "hudfont.h"
 #include "scene.h"
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 extern const uint8_t hud_font[];
 #if defined(LIVE_GAME)
-extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint32_t dst_len);
+extern void lzss_decompress(REG("a0", const uint8_t *src), REG("a1", uint8_t *dst), REG("d0", uint32_t dst_len));
 #endif
 
 #define BUF_STRIDE (BUF_WORDS * 2)

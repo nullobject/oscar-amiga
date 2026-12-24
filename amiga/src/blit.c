@@ -41,7 +41,7 @@
 
 #include "blit.h"
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 
 /*
  * Polls DMACONR's BBUSY flag directly rather than calling graphics.library's

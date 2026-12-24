@@ -3,7 +3,7 @@
 # build/work.txt then has every picture's drawing time. BENCH_DEFS adds to the build's DEFS (e.g. -DLOGIC=125).
 # Only stops the fs-uae it started.   usage: tools/bench.sh [timeout_seconds]
 set -euo pipefail
-make DEFS="-DBENCH ${BENCH_DEFS:-}" >/dev/null
+make replay DEFS="-DBENCH ${BENCH_DEFS:-}" >/dev/null
 rm -f build/result.txt
 kick="${FSUAE_KICKSTART:-$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom}"
 SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --hard_drive_0=build --automatic_input_grab=0 \

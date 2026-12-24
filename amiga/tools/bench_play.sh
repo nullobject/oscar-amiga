@@ -18,7 +18,7 @@ MIN_CHIP_FREE="${MIN_CHIP_FREE:-2048}"
 cur_pid=""
 cleanup() {
   [ -n "$cur_pid" ] && kill "$cur_pid" 2>/dev/null || true
-  make -s play DEFS="" >/dev/null 2>&1 || true
+  make -s all DEFS="" >/dev/null 2>&1 || true
   mkdir -p build/s
   echo sys:oscar-play > build/s/startup-sequence
 }
@@ -26,7 +26,7 @@ trap cleanup EXIT
 
 run_play() {
   local defs="$1" warp="$2" timeout_s="${3:-90}"
-  make -s play DEFS="$defs" >/dev/null
+  make -s all DEFS="$defs" >/dev/null
   mkdir -p build/s
   echo sys:oscar-play > build/s/startup-sequence
   rm -f build/play_result.txt

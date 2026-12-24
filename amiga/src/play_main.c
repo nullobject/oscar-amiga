@@ -831,7 +831,7 @@ int main(void) {
 #endif
     scene_cleanup();
     if (stage_bad_version) {
-      printf("Pack version mismatch for live%u.pak: found v%u, expected v%u (repack with 'make live-assets' or 'make clean').\n",
+      printf("Pack version mismatch for live%u.pak: found v%u, expected v%u (repack with 'make clean && make').\n",
              (unsigned)start_stage, (unsigned)stage_bad_version, (unsigned)stage_want_version);
     } else {
       printf("Cannot load live%u.pak (free_display=%lu, chip_need=%lu, any_need=%lu).\n",
@@ -1275,7 +1275,7 @@ int main(void) {
     fclose(out);
   }
   if (stage_bad_version) {
-    printf("Pack version mismatch: found v%u, expected v%u (repack with 'make live-assets' or 'make clean').\n",
+    printf("Pack version mismatch: found v%u, expected v%u (repack with 'make clean && make').\n",
            (unsigned)stage_bad_version, (unsigned)stage_want_version);
   }
   return 0;

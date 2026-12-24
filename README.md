@@ -29,16 +29,16 @@ python3 -I tools/run1.py roms out/frames 600 60
 python3 -I tools/stages.py
 
 # 2. Build everything (stage packs, sprites, audio, transcoded logic) and play in FS-UAE
-cd amiga && make run-play
+cd amiga && make run
 
 # Or build and boot the 2-disk OFS floppy set (oscar-play-disk1.adf + disk2.adf)
-make run-adf-play
+make run-adf
 ```
 
-`run`, `run-play`, `adf`, `run-adf`, `adf-play`, and `run-adf-play` automatically
-build (and rebuild when tools or `COLOURS` change) all required assets, sprite
-packs, and binaries — use `make -j` to build the 8 stages in parallel, and
-`make clean` to wipe `amiga/build/` completely.
+`all` (default), `run`, `adf`, `run-adf`, and `bench` automatically build (and
+rebuild when tools or `COLOURS` change) all required assets, sprite packs, and
+binaries — use `make -j` to build the 8 stages in parallel, `make help` to list
+all targets, and `make clean` to wipe `amiga/build/` completely.
 
 ### Controls (`oscar-play`)
 
@@ -120,16 +120,16 @@ python3 -I tools/run1.py roms out/frames 600 60          # boot -> out/frames/bo
 python3 -I tools/run3.py roms out/frames/play0 out/frames/boot.state 900 900 coin=700 start=760 play=800 dsw1=BF
 python3 -I tools/stages.py                               # per-stage palettes
 python3 -I tools/run2.py roms out/frames/attract7 out/frames/boot.state 7000 7000   # attract mode, as its stage 7 demo starts
-cd amiga && make run
+cd amiga && make replay
 ```
 
-`make run` and `make adf` automatically convert both stages, record both runs,
-and pack them (`build/stage1.pak` and `build/stage7.pak`, plus `stage1.rec`
-and `stage7.rec`); `make assets` builds just the packs, `COLOURS=16` makes them
+`make replay` builds the 2-stage replay harness (`build/oscar`) and automatically
+converts both stages, records both runs, and packs them (`build/stage1.pak` and
+`build/stage7.pak`, plus `stage1.rec` and `stage7.rec`); `COLOURS=16` makes them
 16 colours, and the program is built for the plane count of the packs. Recorded frames are
 numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7. The
 reference pictures for every odd frame go to `build/refs/` and
-`build/hudrefs/`. `tools/bench.sh` times the replay in fs-uae.
+`build/hudrefs/`. `make bench-replay` (or `tools/bench.sh`) times the replay in fs-uae.
 
 ## Timing
 
@@ -207,38 +207,23 @@ back on the stage's first complete picture.
 On a stock A500 with **1 MB Chip RAM, 0 Slow RAM** (`--chip_memory=1024 --slow_memory=0`),
 32 colours, live HUD, and 4-channel Paula SFX + BGM active:
 
-- **Stage 1 combat benchmark (`make DEFS=-DBENCH play`, 550 pictures / 1,102 ticks):**
+- **Stage 1 combat benchmark (`make bench`, or `make DEFS=-DBENCH`, 550 pictures / 1,102 ticks):**
   - **546 / 550 pictures (99.3%) locked at 25 fps** (`took2=546`, `took3=4`, `took4=0`)
   - Transcoded 68000 logic: **216 raster lines/picture** average (`t1=88`, `t2=127`), **295 max**
   - Amiga drawing (HUD + tiles + erase + bobs + front): **209 lines/picture** average (`total_max=641` vs 626 budget)
   - 0 missing sprites; 1,100/1,100 frames verified bit-exact against `oscar_emu.py`
-- **2-disk bootable OFS floppy set (`make adf-play` / `make run-adf-play`):**
+- **2-disk bootable OFS floppy set (`make adf` / `make run-adf`):**
   - `build/oscar-play-disk1.adf` (`Oscar1`, ~88% used, 107 KB free): bootblock + `oscar-play` + LZSS-compressed `live1..4.pak`
   - `build/oscar-play-disk2.adf` (`Oscar2`, ~58% used, 380 KB free): LZSS-compressed `live5..8.pak`
   - Works with two floppy drives (`DF0:` + `DF1:` automatic load) or a single drive (prompts to swap disks cleanly)
   - All 8 stages verified booting directly from `DF0:` + `DF1:` on 1 MB Chip-only (`480/480` locked 25 fps, `0` missing sprites, `10–45 KB` Chip RAM free per stage)
+  - Write to real floppies with a Greaseweazle (`gw write --format amiga.amigados build/oscar-play-disk1.adf` and `disk2.adf`), or boot in `fs-uae` at real drive speed with `make run-adf`
 - **Useful `DEFS` build flags for `oscar-play`:**
   - `DEFS=-DBENCH` — run 550 autopilot pictures on Stage 1 and write `build/play_result.txt`
   - `DEFS=-DTEST_ALL_STAGES` — load and play 60 pictures of each Stage 1–8 and write per-stage stats
   - `DEFS=-DTEST_ATTRACT` — run 120 pictures of each arcade attract stage (1, 3, 5, 7) and log stats
   - `DEFS=-DINVINCIBLE` — start with invincibility enabled (still toggleable live with `I`)
   - `DEFS=-DAUTOPLAY` — drive player with built-in autopilot
-
-## Floppy disk (2-stage replay demo)
-
-`make adf` (in `amiga/`) writes `build/oscar.adf`, a bootable 880K disk image
-with the program, the two stages and their recordings (687K of it used), for
-trying the demo on a real machine with 1MB of chip RAM. It is made from the
-ROMs' data, so it stays out of the repository like the rest of `build/`. Write
-it to a disk with a Greaseweazle (`gw write --format amiga.amigados
-build/oscar.adf`), or boot it in fs-uae at a real drive's speed with `make
-run-adf`. The left mouse button quits to the CLI, and `result.txt` is written
-to the disk if it is not write-protected.
-
-From a floppy a stage takes about 25 seconds to load (1189 and 1271 video
-frames in fs-uae), and the display is dark for that long at the start and at
-each change of stage. The timings and the memory figures are the same as from
-the hard drive.
 
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.

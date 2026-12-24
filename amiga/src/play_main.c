@@ -22,6 +22,12 @@
  *   -DSTART_STAGE=n    start directly on stage n (1..8)
  *   -DINVINCIBLE       start with arcade invincibility DIP switch enabled (toggleable live with I)
  *   -DFREEZE=n         stop after n game ticks (for screenshot capture)
+ *   -DNO_CATCHUP       never run extra game ticks after a late picture (the game slows down instead)
+ *   -DCATCHUP          run them in the test builds too (BENCH, FREEZE and the TEST_ builds leave them out)
+ *   -DPROFILE          with BENCH: log a histogram of picture times and the busiest pictures
+ *   -DPROFILE_FROM=n   with PROFILE: log every picture from picture n instead
+ *   -DFIXED_RNG        do not mix the beam position into the arcade RNG (repeatable runs)
+ *   -DPCPROF           with BENCH: sample the program counter at 1600 Hz into pcprof.bin (needs spare RAM)
  *   -DSHOW_TITLE       hold on authentic Title Screen (for screenshot capture)
  *   -DSHOW_HISCORES    hold on arcade High Score + Controls screen (for screenshot capture)
  *   -DSHOW_INTRO       hold on Stage 1 Intro screen (for screenshot capture)
@@ -30,6 +36,11 @@
  *   -DSHOW_CREDITS=p   hold on fully-revealed STAFF credits page p (0..14, for screenshot capture)
  */
 #include <clib/exec_protos.h>
+#if !defined(NO_CATCHUP) && !defined(BENCH) && !defined(FREEZE) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT)
+#define CATCHUP
+#endif
+#define CATCHUP_MAX 2 /* most extra ticks in one picture */
+#define CATCHUP_MARGIN 20 /* raster lines a picture must have to spare to count as on time */
 #include <clib/graphics_protos.h>
 #include <clib/intuition_protos.h>
 #include <exec/memory.h>
@@ -272,6 +283,60 @@ static uint8_t read_live_in0(uint32_t tick) {
   return (uint8_t)(0xFF ^ bits);
 #endif
 }
+
+#if defined(PCPROF)
+/* -DPCPROF: samples the program counter about 1600 times a second from a CIA-B timer
+ * interrupt while the game loop runs, and writes the samples to pcprof.bin after the
+ * program's hunk addresses (tools/pcprof.py names the routines). Needs RAM for the
+ * samples: run it with slow memory added. */
+#include <libraries/dosextens.h>
+#define PCPROF_N 60000UL
+extern void pcprof_isr(void);
+extern uint32_t *pcprof_ptr, *pcprof_end;
+static uint32_t *pcprof_buf, pcprof_old;
+static void pcprof_start(void) {
+  volatile uint8_t *ciab = (volatile uint8_t *)0xbfd000;
+  pcprof_buf = AllocMem(PCPROF_N * 4, 0);
+  if (!pcprof_buf) return;
+  pcprof_ptr = pcprof_buf;
+  pcprof_end = pcprof_buf + PCPROF_N;
+  ciab[0xd00] = 0x7f;
+  ciab[0xe00] = 0;
+  pcprof_old = *(volatile uint32_t *)0x78;
+  *(volatile uint32_t *)0x78 = (uint32_t)pcprof_isr;
+  ciab[0x400] = 443 & 0xff;
+  ciab[0x500] = 443 >> 8;
+  ciab[0xd00] = 0x81;
+  ciab[0xe00] = 0x11;
+  custom.intena = INTF_SETCLR | INTF_INTEN | INTF_EXTER;
+}
+static void pcprof_stop(void) {
+  volatile uint8_t *ciab = (volatile uint8_t *)0xbfd000;
+  if (!pcprof_buf) return;
+  custom.intena = INTF_EXTER;
+  ciab[0xe00] = 0;
+  ciab[0xd00] = 0x7f;
+  *(volatile uint32_t *)0x78 = pcprof_old;
+}
+static void pcprof_write(void) {
+  if (!pcprof_buf) return;
+  FILE *f = fopen("pcprof.bin", "wb");
+  if (!f) return;
+  struct Process *pr = (struct Process *)FindTask(NULL);
+  struct CommandLineInterface *cli = (struct CommandLineInterface *)BADDR(pr->pr_CLI);
+  uint32_t n = 0, v[2];
+  for (BPTR seg = cli->cli_Module; seg; seg = *(BPTR *)BADDR(seg)) n++;
+  fwrite(&n, 4, 1, f);
+  for (BPTR seg = cli->cli_Module; seg; seg = *(BPTR *)BADDR(seg)) {
+    uint32_t *s = (uint32_t *)BADDR(seg);
+    v[0] = (uint32_t)(s + 1);
+    v[1] = s[-1] - 8;
+    fwrite(v, 4, 2, f);
+  }
+  fwrite(pcprof_buf, 4, (size_t)(pcprof_ptr - pcprof_buf), f);
+  fclose(f);
+}
+#endif
 
 static struct Stage stage;
 static uint8_t pending_stage_change;
@@ -857,9 +922,30 @@ int main(void) {
   uint32_t tick = 2;
   uint32_t pictures = 0, lg1_sum = 0, lg2_sum = 0, hud_sum = 0, sprc_sum = 0, draw_sum = 0, bobs_sum = 0;
   uint32_t ph_sum[SCENE_PHASES] = {0, 0, 0, 0};
+  uint32_t ready_sum = 0;
   uint16_t logic_max = 0, draw_max = 0, total_max = 0;
   uint32_t took[4] = {0, 0, 0, 0};
+#if defined(CATCHUP)
+  uint16_t catchup = 0;
+  uint32_t catchup_sum = 0;
+#endif
   uint32_t vbl_prev = audio_vbl_count, vbl_sum = 0;
+  /* -DPROFILE: a histogram of the pictures' times (flip to ready, in 16 lines), and what the
+   * slow and the late ones spent them on. -DPROFILE_FROM=n: every picture from that one on. */
+#if defined(PROFILE)
+#if !defined(PROFILE_MIN)
+#define PROFILE_MIN 540
+#endif
+#define PROF_MAX 160
+  static uint16_t prof_hist[64];
+  static struct ProfRec {
+    uint16_t pic, bobs, lg1, lg2, hud, conv, ph[SCENE_PHASES], ready, late;
+  } prof[PROF_MAX];
+  uint16_t prof_n = 0;
+#endif
+#if defined(PCPROF)
+  pcprof_start();
+#endif
 #if defined(TEST_ALL_STAGES)
   struct StageTestLog {
     uint8_t ok;
@@ -1063,11 +1149,21 @@ int main(void) {
       }
     }
 
+#if !defined(FIXED_RNG)
     /* Mix raster beam into arcade RNG (kept deterministic in attract mode so arcade demo scripts stay in sync!) */
     if (!attract_mode) oscar_ram[0x1D] ^= (uint8_t)BEAM_LINE();
+#endif
 
     /* Tick 1 (logic only: skips sprites_build & sprite DMA) */
     uint32_t tl0 = clock_tick();
+#if defined(CATCHUP)
+    /* The picture before stayed up longer than PICTURE_FRAMES: run the game
+     * ticks those frames should have had, so a busy scene drops pictures
+     * instead of slowing the game down. */
+    uint16_t cu_ticks = catchup;
+    for (; catchup; catchup--) step_game_tick(tick++, 1);
+    uint16_t cu_lines = (uint16_t)(clock_tick() - tl0);
+#endif
     step_game_tick(tick++, 1);
     uint16_t lg1 = (uint16_t)(clock_tick() - tl0);
 
@@ -1111,6 +1207,7 @@ int main(void) {
     /* Flip on SYNC_LINE once the previous picture has stayed up PICTURE_FRAMES
      * hardware VBlanks (tracked by the 50 Hz audio_vbl_isr counter). */
     uint32_t now = clock_tick();
+    uint16_t ready = (uint16_t)(now - flipped);
     uint16_t cur_line = clock_last;
     uint32_t vc = audio_vbl_count;
     if (!((uint32_t)(vc - vbl_prev) >= PICTURE_FRAMES &&
@@ -1144,6 +1241,16 @@ int main(void) {
       for (uint32_t d = now - flipped; d > PICTURE_FRAMES * FRAME_LINES + FRAME_LINES / 2 && n < 3; d -= FRAME_LINES) n++;
     }
     flipped = now;
+#if defined(CATCHUP)
+    catchup = n > CATCHUP_MAX ? CATCHUP_MAX : n;
+    /* A picture that was late only because of its own extra ticks kept the
+     * game on time: asking for more would hold a scene that fits two ticks
+     * in two frames at three ticks in three. */
+    if (cu_ticks && (uint16_t)(ready - cu_lines) < PICTURE_FRAMES * FRAME_LINES - CATCHUP_MARGIN) {
+      catchup = catchup > cu_ticks ? (uint16_t)(catchup - cu_ticks) : 0;
+    }
+    catchup_sum += catchup;
+#endif
     took[n]++;
     pictures++;
     lg1_sum += lg1;
@@ -1156,6 +1263,26 @@ int main(void) {
     if (logic_lines > logic_max) logic_max = logic_lines;
     if (draw_lines > draw_max) draw_max = draw_lines;
     if ((uint16_t)(logic_lines + draw_lines) > total_max) total_max = (uint16_t)(logic_lines + draw_lines);
+    ready_sum += ready;
+#if defined(PROFILE)
+    prof_hist[ready >= 1024 ? 63 : ready >> 4]++;
+#if defined(PROFILE_FROM)
+    if (pictures >= PROFILE_FROM && prof_n < PROF_MAX) {
+#else
+    if ((ready >= PROFILE_MIN || n) && prof_n < PROF_MAX) {
+#endif
+      struct ProfRec *r = &prof[prof_n++];
+      r->pic = (uint16_t)pictures;
+      r->bobs = nbobs;
+      r->lg1 = lg1;
+      r->lg2 = lg2;
+      r->hud = (uint16_t)(th1 - td0);
+      r->conv = (uint16_t)(td_conv - td2);
+      for (short p = 0; p < SCENE_PHASES; p++) r->ph[p] = scene_phase[p];
+      r->ready = ready;
+      r->late = n;
+    }
+#endif
 
 #if defined(FREEZE)
     if (tick >= FREEZE) {
@@ -1217,6 +1344,9 @@ int main(void) {
 #endif
   }
 
+#if defined(PCPROF)
+  pcprof_stop();
+#endif
   shutdown_display(old_view, old_dma);
 
   uint32_t chip_playing = AvailMem(MEMF_CHIP);
@@ -1226,6 +1356,9 @@ int main(void) {
 #endif
   scene_cleanup();
 
+#if defined(PCPROF)
+  pcprof_write();
+#endif
   extern uint32_t sprites_missing;
   FILE *out = fopen("play_result.txt", "w");
   if (out) {
@@ -1235,13 +1368,16 @@ int main(void) {
     fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu vbl_frames %lu\n",
             (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3],
             (unsigned long)vbl_sum);
-    fprintf(out, "logic_avg %lu (t1=%lu t2=%lu) logic_max %u draw_avg %lu draw_max %u total_max %u (budget %u)\n",
+#if defined(CATCHUP)
+    fprintf(out, "catchup_ticks %lu\n", (unsigned long)catchup_sum);
+#endif
+    fprintf(out, "logic_avg %lu (t1=%lu t2=%lu) logic_max %u draw_avg %lu draw_max %u ready_avg %lu total_max %u (budget %u)\n",
             pictures ? (unsigned long)((lg1_sum + lg2_sum) / pictures) : 0UL,
             pictures ? (unsigned long)(lg1_sum / pictures) : 0UL,
             pictures ? (unsigned long)(lg2_sum / pictures) : 0UL,
             (unsigned)logic_max,
             pictures ? (unsigned long)(draw_sum / pictures) : 0UL, (unsigned)draw_max,
-            (unsigned)total_max, (unsigned)BUDGET);
+            pictures ? (unsigned long)(ready_sum / pictures) : 0UL, (unsigned)total_max, (unsigned)BUDGET);
     fprintf(out, "draw_phases avg: hud=%lu tiles=%lu erase=%lu bobs+conv=%lu (scene_bobs=%lu) front=%lu\n",
             pictures ? (unsigned long)(hud_sum / pictures) : 0UL,
             pictures ? (unsigned long)(ph_sum[0] / pictures) : 0UL,
@@ -1256,6 +1392,18 @@ int main(void) {
             oscar_ram[0], oscar_ram[1], oscar_ram[2], oscar_scroll_x, oscar_scroll_y,
             ((unsigned)oscar_ram[0x21] << 8) | oscar_ram[0x22],
             ((unsigned)oscar_ram[0x1E] << 8) | oscar_ram[0x1F]);
+#if defined(PROFILE)
+    fprintf(out, "hist16:");
+    for (short i = 0; i < 64; i++) fprintf(out, " %u", (unsigned)prof_hist[i]);
+    fprintf(out, "\n");
+    for (uint16_t i = 0; i < prof_n; i++) {
+      const struct ProfRec *r = &prof[i];
+      fprintf(out, "prof pic %u bobs %u lg1 %u lg2 %u hud %u conv %u tiles %u erase %u bobs %u front %u ready %u late %u\n",
+              (unsigned)r->pic, (unsigned)r->bobs, (unsigned)r->lg1, (unsigned)r->lg2, (unsigned)r->hud,
+              (unsigned)r->conv, (unsigned)r->ph[0], (unsigned)r->ph[1], (unsigned)r->ph[2], (unsigned)r->ph[3],
+              (unsigned)r->ready, (unsigned)r->late);
+    }
+#endif
 #if defined(TEST_ALL_STAGES)
     for (short i = 0; i < 8; i++) {
       fprintf(out, "stage %d: ok=%u chip_free=%lu stage_chip=%lu stage_any=%lu bobs=%lu missing=%lu scroll=(%u,%u) player=(%u,%u)\n",

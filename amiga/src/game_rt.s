@@ -419,6 +419,26 @@ _audio_vbl_isr:
         movem.l (sp)+,d0-d1/a0-a1
         rte
 
+; -DPCPROF (play_main.c): the CIA-B timer's level 6 handler stores the interrupted
+; program counter.
+        xdef    _pcprof_isr
+        xdef    _pcprof_ptr
+        xdef    _pcprof_end
+_pcprof_isr:
+        move.l  a0,-(sp)
+        tst.b   $bfdd00                 ; acknowledge the CIA
+        move.l  _pcprof_ptr,a0
+        cmp.l   _pcprof_end,a0
+        beq.s   .full
+        move.l  6(sp),(a0)+
+        move.l  a0,_pcprof_ptr
+.full:  move.w  #$2000,$dff09c
+        move.w  #$2000,$dff09c
+        move.l  (sp)+,a0
+        rte
+_pcprof_ptr: dc.l 0
+_pcprof_end: dc.l 0
+
 ; Supervisor helper to read VBR on 68010+ CPUs (only called if AFF_68010 is set).
 _audio_get_vbr:
         dc.w    $4e7a,$0801             ; movec vbr,d0

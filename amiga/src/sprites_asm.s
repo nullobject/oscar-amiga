@@ -355,8 +355,8 @@ _sprites_build_live:
         add.w   d4,d4
         moveq   #0,d5
         move.w  (a2,d4.w),d5            ; byte offset in entries[] = code_ofs[cd]
-        cmp.w   #$FFFF,d5
-        beq.s   .f16_miss
+        cmp.w   #$FFFE,d5               ; $FFFF not in the pack, $FFFE a blank tile
+        bhs.s   .f16_miss
         cmp.w   #MAX_LIVE_BOBS,d6
         bhs.s   .f16_next
 
@@ -415,6 +415,7 @@ _sprites_build_live:
         addq.l  #8,a0
         bra.w   .outer
 .f16_miss:
+        beq.s   .f16_next               ; blank tile: nothing to draw
         addq.l  #1,_sprites_missing
         addq.l  #8,a0
         bra.w   .outer
@@ -564,8 +565,9 @@ _sprites_build_live:
         add.w   d0,d0
         moveq   #0,d2
         move.w  (a2,d0.w),d2            ; eidx = code_ofs[cd]
-        cmp.w   #$FFFF,d2
-        bne.s   .cell_found
+        cmp.w   #$FFFE,d2               ; $FFFF not in the pack, $FFFE a blank tile
+        blo.s   .cell_found
+        beq     .y_next                 ; blank tile: nothing to draw
         addq.l  #1,_sprites_missing
         bra     .y_next
 

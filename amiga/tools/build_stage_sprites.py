@@ -14,7 +14,7 @@ Writes:
   <outdir>/bobs.bank   Chip RAM: unique trimmed 16x16 bobs (image + mask, interleaved planes)
   <outdir>/bobs.tab    per bob: uint16 w_words, uint16 h_px, uint32 offset
   <outdir>/spr.lut     live MXC06 lookup table:
-                         uint16 code_ofs[2048]  (entry index into entries[], or 0xFFFF)
+                         uint16 code_ofs[2048]  (byte offset into entries[], 0xFFFF if not in the pack, 0xFFFE if the tile is blank)
                          entries[]: { uint8 key (bit7=last, bits5..2=col, bit1=fy, bit0=fx),
                                       uint8 tx_ty ((tx<<4)|ty),
                                       uint16 bob_id }
@@ -396,10 +396,26 @@ def main():
             m.in0 = 0xFF
             m.run_frame()
             collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
+    # 3b. The points popup of a collected bonus (pickup 4): byte 24 set, byte 27 = 0..9 picks one of
+    #     four graphics ($4DA/$4DC/$4DE/$4E0 and the code after each), shown for 64 frames.
+    for val in range(10):
+        m.restore(blob); m.dsw1 = 0xBF
+        b = 0x02D6 + 30 * 16
+        for j in range(30): m.ram[b + j] = 0
+        m.ram[b] = 0x84; m.ram[b + 2] = 4; m.ram[b + 24] = 0xFF; m.ram[b + 27] = val
+        y = ((m.ram[0x1E] << 8) | m.ram[0x1F]) + 16
+        x = ((m.ram[0x21] << 8) | m.ram[0x22]) + 64
+        m.ram[b + 3], m.ram[b + 4] = (y >> 8) & 255, y & 255
+        m.ram[b + 6], m.ram[b + 7] = (x >> 8) & 255, x & 255
+        for i in range(4):
+            m.in0 = 0xFF
+            m.run_frame()
+            collect_sprbuf(m, cells, tall_cells, wide_cells, codes_by_col, counts)
 
     # 4. Player death animation + post-hit damage/recoil poses (0x4C6..0x4CC standing/crouching L/R, armored L/R)
     m.restore(blob); m.dsw1 = 0xBF
     m.ram[0x7B] |= 0x80
+    m.ram[0x28] = 0  # dying_timer: stage 4's saved state has a dead player with the animation already over
     for i in range(90):
         m.in0 = 0xFF
         m.run_frame()
@@ -874,12 +890,13 @@ def main():
                         bank += struct.pack('>H', v)
 
     # Encode spr.lut v4 (direct byte offsets in code_ofs/tall_ofs/wide_ofs — zero runtime *4/*6!):
-    #   0..4095:    uint16 code_ofs[2048]  (byte offset into entries[], or 0xFFFF)
+    #   0..4095:    uint16 code_ofs[2048]  (byte offset into entries[], 0xFFFF not in the pack, 0xFFFE blank tile)
     #   4096..6143: uint16 tall_ofs[1024]  (byte offset into entries[], or 0xFFFF)
     #   6144..8191: uint16 wide_ofs[1024]  (byte offset into wide_entries[], or 0xFFFF)
     #   8192..8195: uint32 wide_ents_byte_ofs
     #   8196..    : entries[] (4B each), then wide_entries[] (6B each)
-    code_ofs = [0xFFFF] * 2048
+    # $FFFE marks a code whose tile is blank in the ROM: nothing to draw, and not a missing sprite
+    code_ofs = [0xFFFF if m.sprites[cd].any() else 0xFFFE for cd in range(2048)]
     tall_ofs = [0xFFFF] * 1024
     wide_ofs = [0xFFFF] * 1024
     entries = bytearray()

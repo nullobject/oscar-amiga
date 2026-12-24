@@ -192,7 +192,7 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                         else:
                             for cd in (cd0, (cd0 + 1) % 2048):
                                 if m.sprites[cd].any():
-                                    if code_ofs[cd] != 0xFFFF:
+                                    if code_ofs[cd] < 0xFFFE:
                                         k, txty, bid = lookup_list(code_ofs[cd], want)
                                         blit(bid, x0 - 16 * xi + (txty >> 4), y0 - (16 if cd == cd0 else 0) + (txty & 15))
                                     else:
@@ -204,7 +204,7 @@ def verify_stage(m, sp_res, smem, mmem, sub_syms, main_syms, build_dir, stage):
                         for yi in range(h):
                             cd = (code - yi * incy) % 2048
                             if m.sprites[cd].any():
-                                if code_ofs[cd] != 0xFFFF:
+                                if code_ofs[cd] < 0xFFFE:
                                     k, txty, bid = lookup_list(code_ofs[cd], want)
                                     blit(bid, x0 - 16 * xi + (txty >> 4), y0 - 16 * yi + (txty & 15))
                                 else:

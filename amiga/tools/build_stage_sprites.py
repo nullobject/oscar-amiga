@@ -139,7 +139,7 @@ def main():
         return near_cache[c12]
 
     m = Oscar(romdir)
-    # Write HUD font & headers if missing so `make live-assets && make play` works standalone
+    # Write HUD font & headers if missing so standalone stage sprite builds work
     if not os.path.exists(os.path.join(shared, 'hud.font')):
         hud = HudRecorder(m, dac)
         font = bytearray()

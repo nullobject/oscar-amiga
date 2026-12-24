@@ -1,29 +1,32 @@
-# Oscar OCS display prototype. Same toolchain as eloquent-inmates: vbcc (+kick13),
-# NDK 1.3 (NDK_INC), fs-uae. The stages' pack files in build/, and the demo's
-# recordings, come from tools/convert_stage.py, tools/convert_sprites.py and
-# tools/pack_stage.py (see their docstrings). The engine loads a stage's pack
-# when the stage starts, in place of the stage before.
-# DEFS=-DBENCH: play the replay once, write build/result.txt and build/work.txt
-#   (every picture's drawing time, by phase) and exit.
-# DEFS=-DFREEZE=n: stop on recorded frame n, odd (compare with build/refs/). Frames are
-#   numbered through the whole replay: 0-1099 are stage 1, 1100-2999 stage 7.
-# DEFS="-DLOOP_FIRST=n -DLOOP_END=m": play only recorded frames n (odd) up to m.
-# DEFS=-DLOOPS=n: play it n times, then write build/result.txt and exit.
-# DEFS=-DLOGIC=n: burn n raster lines twice per drawn frame, standing in for game logic.
-# DEFS=-DNOBLIT: start no blits, to time the CPU's share of the drawing.
-# DEFS=-DNOPRI: wait for the blitter without giving it priority, for comparison.
-# DEFS=-DNOHUD: no HUD (240-line playfield alone).
-# DEFS=-DOSINT: leave the system's interrupts on while it runs, for comparison.
+# Psycho-Nics Oscar — Amiga OCS port (vbcc +kick13, NDK 1.3, vasmm68k_mot, fs-uae).
+# Run `make help` for targets.
+#
+# Common overrides:
+#   COLOURS=32 (default) or 16 (5-bitplane vs 4-bitplane)
+#   DEFS=...   extra C/asm defines:
+#     oscar-play: -DBENCH, -DTEST_ALL_STAGES, -DTEST_ATTRACT, -DINVINCIBLE, -DAUTOPLAY, -DNOHUD
+#     replay:     -DBENCH, -DFREEZE=n, -DLOOP_FIRST=n -DLOOP_END=m, -DLOOPS=n,
+#                 -DLOGIC=n, -DNOBLIT, -DNOPRI, -DNOHUD, -DOSINT
+#   FSUAE_ARGS / PLAY_FSUAE_ARGS / KICK13
+
 CONFIG = +kick13
-EXE = build/oscar
-SRC = src/main.c src/scene.c src/stage.c src/recording.c src/blit.c src/copper.c src/hud.c
-OBJ = $(patsubst src/%.c,build/%.o,$(SRC)) build/bobs.o build/hudcell.o build/assets.o
-PACKS = build/stage1.pak build/stage7.pak build/stage1.rec build/stage7.rec
+COLOURS ?= 32
+BPP = $(if $(filter 16,$(COLOURS)),4,5)
+PY ?= python3 -I
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
+
+# The target machine: an A500 with 1MB of chip RAM (A500 Plus, A600, or a late
+# A500 with its trapdoor RAM switched to chip), Kickstart 1.3.
+FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
+PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
+export FSUAE_ARGS
+
 OPT_scene = -O3
 OPT_hud = -O2 -size
 OPT_blit = -O2
 OPT_copper = -O2 -size
+
+.DEFAULT_GOAL := all
 
 # Rebuild when DEFS or COLOURS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
@@ -34,16 +37,7 @@ build/colours.stamp: FORCE
 	@echo '$(COLOURS)' | cmp -s - $@ || echo '$(COLOURS)' > $@
 FORCE:
 
-.DEFAULT_GOAL := all
-
-# Regenerate the stages' data from the ROMs: `make assets COLOURS=16` (or 32).
-# Needs ../roms and the saved states under ../out (see ../README.md). The replay
-# is stage 1 played by the autopilot (recorded frames 0-1099), then the attract
-# mode's own demo of stage 7 (1100-2999).
-COLOURS ?= 32
-BPP = $(if $(filter 16,$(COLOURS)),4,5)
-PY ?= python3 -I
-
+# ---- Shared config, HUD font, and core engine objects ----
 build/config.h build/config.inc &: build/colours.stamp
 	@mkdir -p build
 	@printf '#define NB_BPP %s\n' $(BPP) > build/config.h
@@ -52,29 +46,6 @@ build/config.h build/config.inc &: build/colours.stamp
 build/hud.font build/hudfont.h build/hudfont.inc &: tools/hudconv.py ../tools/oscar_emu.py ../roms/ed00
 	@mkdir -p build
 	cd .. && $(PY) amiga/tools/hudconv.py roms amiga/build
-
-ASSET_TOOLS = tools/convert_stage.py tools/convert_sprites.py tools/hudconv.py tools/pack_stage.py ../tools/oscar_emu.py
-build/stage1.pak build/stage1.rec &: $(ASSET_TOOLS) ../out/stages/stagepal.pkl ../out/frames/play0.state build/colours.stamp | build/config.h build/hud.font
-	mkdir -p build/stage1
-	rm -rf build/refs build/hudrefs
-	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/stage1 $(COLOURS)
-	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build/stage1 500 0
-	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
-
-build/stage7.pak build/stage7.rec &: $(ASSET_TOOLS) ../out/stages/stagepal.pkl ../out/frames/attract7.state build/colours.stamp | build/stage1.pak
-	mkdir -p build/stage7
-	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/attract7.state 6 amiga/build/stage7 $(COLOURS) 1930 none
-	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/attract7.state 1900 amiga/build/stage7 30 1100 none
-	$(PY) tools/pack_stage.py build/stage7 build/stage7.pak
-
-assets: $(PACKS) build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
-all: $(EXE) $(PACKS) build/s/startup-sequence
-build/s/startup-sequence:
-	mkdir -p build/s
-	echo sys:oscar > $@
-
-$(EXE): $(OBJ)
-	vc $(CONFIG) -lamiga -lauto -o $@ $^
 
 build/%.o: src/%.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
 	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
@@ -89,36 +60,7 @@ build/hudcell.o: src/hudcell.s build/hudfont.inc
 build/assets.o: src/assets.s build/hud.font
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
-# The target machine: an A500 with 1MB of chip RAM (A500 Plus, A600, or a late
-# A500 with its trapdoor RAM switched to chip), Kickstart 1.3.
-FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
-export FSUAE_ARGS
-run: all
-	mkdir -p build/s
-	echo sys:oscar > build/s/startup-sequence
-	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(FSUAE_ARGS)
-
-# A bootable floppy image for a real machine (1MB of chip RAM), the way
-# eloquent-inmates makes its own. It holds data converted from the ROMs: keep it
-# out of the repository (build/ is ignored). Write it to a disk with a
-# Greaseweazle: `gw write --format amiga.amigados build/oscar.adf`.
-# `make run-adf` boots it in fs-uae at a real drive's speed.
-ADF = build/oscar.adf
-adf: all
-	rm -f $(ADF)
-	mkdir -p build/s
-	echo sys:oscar > build/s/startup-sequence
-	xdftool $(ADF) create + format "Oscar" ofs + boot install
-	xdftool $(ADF) write $(EXE) oscar
-	xdftool $(ADF) makedir s
-	xdftool $(ADF) write build/s/startup-sequence s/startup-sequence
-	for f in $(PACKS); do xdftool $(ADF) write $$f $$(basename $$f) || exit 1; done
-	xdftool $(ADF) info
-
-run-adf: adf
-	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(ADF) --floppy_drive_speed=100 --automatic_input_grab=0 $(FSUAE_ARGS)
-
-# ---- Live playable Stage 1 build (transcoded 6809->68000 logic + live sprites + controls) ----
+# ---- Playable 8-stage port (oscar-play) ----
 PLAY_EXE = build/oscar-play
 PLAY_OBJ = build/play_main.o build/live_stage.o build/lzss_asm.o build/sprites_asm.o build/audio.o build/sfx_data.o build/bgm_waves.o build/overlay.o \
            build/scene.o build/blit.o build/copper.o build/hud.o \
@@ -201,28 +143,19 @@ build/ending.pak: tools/convert_ending.py tools/convert_title.py tools/extract_b
 	@mkdir -p build
 	cd .. && $(PY) amiga/tools/convert_ending.py roms amiga/build/ending.pak $(COLOURS) out/frames/boot.state
 
-live-assets: build/title.pak build/ending.pak build/live-verify.stamp build/config.h build/config.inc build/hud.font build/hudfont.h build/hudfont.inc
+all: $(PLAY_EXE) build/title.pak build/ending.pak $(LIVE_PACKS) build/live-verify.stamp
 
-verify-sprites: $(LIVE_PACKS)
-	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
-
-bench-play: play
-	./tools/bench_play.sh
-
-play: $(PLAY_EXE) build/title.pak build/ending.pak $(LIVE_PACKS) build/live-verify.stamp
-
-PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
-run-play: play
+run: all
 	mkdir -p build/s
 	echo sys:oscar-play > build/s/startup-sequence
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --hard_drive_0=build --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
 
 # Two-disk bootable OFS floppy set for oscar-play (LZSS-compressed live1..8.pak):
-#   Disk 1 (Oscar1): Boot + oscar-play + Stages 1-4 (~745K)
-#   Disk 2 (Oscar2): Stages 5-8 (~515K)
+#   Disk 1 (Oscar1): Boot + oscar-play + title/ending + Stages 1-4 (~745K)
+#   Disk 2 (Oscar2): title/ending + Stages 5-8 (~515K)
 PLAY_ADF1 = build/oscar-play-disk1.adf
 PLAY_ADF2 = build/oscar-play-disk2.adf
-adf-play: play
+adf: all
 	rm -f $(PLAY_ADF1) $(PLAY_ADF2)
 	mkdir -p build/s
 	echo sys:oscar-play > build/s/startup-sequence
@@ -240,10 +173,54 @@ adf-play: play
 	for n in 5 6 7 8; do xdftool $(PLAY_ADF2) write build/live$$n.pak live$$n.pak || exit 1; done
 	xdftool $(PLAY_ADF2) info
 
-run-adf-play: adf-play
+run-adf: adf
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(PLAY_ADF1) --floppy_drive_1=$(PLAY_ADF2) --floppy_drive_speed=100 --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
+
+bench: all
+	./tools/bench_play.sh
+
+# ---- 2-stage replay harness (renderer benchmarks + pixel-exact visual regression) ----
+REPLAY_EXE = build/oscar
+REPLAY_SRC = src/main.c src/scene.c src/stage.c src/recording.c src/blit.c src/copper.c src/hud.c
+REPLAY_OBJ = $(patsubst src/%.c,build/%.o,$(REPLAY_SRC)) build/bobs.o build/hudcell.o build/assets.o
+REPLAY_PACKS = build/stage1.pak build/stage7.pak build/stage1.rec build/stage7.rec
+
+ASSET_TOOLS = tools/convert_stage.py tools/convert_sprites.py tools/hudconv.py tools/pack_stage.py ../tools/oscar_emu.py
+build/stage1.pak build/stage1.rec &: $(ASSET_TOOLS) ../out/stages/stagepal.pkl ../out/frames/play0.state build/colours.stamp | build/config.h build/hud.font
+	mkdir -p build/stage1
+	rm -rf build/refs build/hudrefs
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/play0.state 0 amiga/build/stage1 $(COLOURS)
+	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/play0.state 1100 amiga/build/stage1 500 0
+	$(PY) tools/pack_stage.py build/stage1 build/stage1.pak
+
+build/stage7.pak build/stage7.rec &: $(ASSET_TOOLS) ../out/stages/stagepal.pkl ../out/frames/attract7.state build/colours.stamp | build/stage1.pak
+	mkdir -p build/stage7
+	cd .. && $(PY) amiga/tools/convert_stage.py roms out/stages/stagepal.pkl out/frames/attract7.state 6 amiga/build/stage7 $(COLOURS) 1930 none
+	cd .. && $(PY) amiga/tools/convert_sprites.py roms out/frames/attract7.state 1900 amiga/build/stage7 30 1100 none
+	$(PY) tools/pack_stage.py build/stage7 build/stage7.pak
+
+$(REPLAY_EXE): $(REPLAY_OBJ)
+	vc $(CONFIG) -lamiga -lauto -o $@ $^
+
+replay: $(REPLAY_EXE) $(REPLAY_PACKS)
+	@mkdir -p build/s
+	@echo sys:oscar > build/s/startup-sequence
+
+bench-replay:
+	./tools/bench.sh
 
 clean:
 	rm -rf build
 
-.PHONY: all run clean assets adf run-adf play run-play live-assets verify-sprites bench-play adf-play run-adf-play
+help:
+	@echo "Targets:"
+	@echo "  all          Build oscar-play, title/ending/stage1-8 packs, and verify sprites (default)"
+	@echo "  run          Build and boot oscar-play in fs-uae (HD)"
+	@echo "  adf          Build 2-disk bootable OFS floppy set (oscar-play-disk1.adf + disk2.adf)"
+	@echo "  run-adf      Build and boot the 2-disk floppy set in fs-uae"
+	@echo "  bench        Run full oscar-play performance & FPS regression gates (BENCH_FAST=1 skips wall-clock)"
+	@echo "  replay       Build 2-stage replay harness (oscar + stage1/7 packs & refs) for visual regression"
+	@echo "  bench-replay Run renderer-only raster-line benchmark on the 2-stage replay"
+	@echo "  clean        Remove build/"
+
+.PHONY: all run adf run-adf bench replay bench-replay clean help

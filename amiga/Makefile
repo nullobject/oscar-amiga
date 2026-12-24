@@ -1,4 +1,4 @@
-# Psycho-Nics Oscar — Amiga OCS port (vbcc +kick13, NDK 1.3, vasmm68k_mot, fs-uae).
+# Psycho-Nics Oscar — Amiga OCS port (GCC 16.2 for AmigaOS or vbcc, vbcc's libraries, NDK 1.3, vasmm68k_mot, fs-uae).
 # Run `make help` for targets.
 #
 # Common overrides:
@@ -7,6 +7,7 @@
 #     oscar-play: -DBENCH, -DTEST_ALL_STAGES, -DTEST_ATTRACT, -DINVINCIBLE, -DAUTOPLAY, -DNOHUD
 #     replay:     -DBENCH, -DFREEZE=n, -DLOOP_FIRST=n -DLOOP_END=m, -DLOOPS=n,
 #                 -DLOGIC=n, -DNOBLIT, -DNOPRI, -DNOHUD, -DOSINT
+#   GCC=...    the m68k-amigaos-gcc to compile with; empty (make GCC=) for vbcc
 #   FSUAE_ARGS / PLAY_FSUAE_ARGS / KICK13
 
 CONFIG = +kick13
@@ -21,17 +22,37 @@ FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
 PLAY_FSUAE_ARGS ?= $(FSUAE_ARGS)
 export FSUAE_ARGS
 
+# The one in the home folder, or else the one in the PATH
+GCC ?= $(firstword $(wildcard $(HOME)/.local/opt/amiga-gcc-16.2/bin/m68k-amigaos-gcc) m68k-amigaos-gcc)
+# vbcc's folder: vc links both compilers' code with vbcc's startup code and C library, and GCC uses their headers
+VBCC ?= /opt/amiga/vbcc
+export VBCC
+
+ifeq ($(GCC),)
+CC68K = vc
+CFLAGS = $(CONFIG) -c99
 OPT_scene = -O3
 OPT_hud = -O2 -size
 OPT_blit = -O2
 OPT_copper = -O2 -size
+OPT_live = -O2 -size
+else
+CC68K = $(GCC)
+# Not -O3: the program gets 28K bigger, and stage 1 no longer fits in 1MB.
+CFLAGS = -m68000 -std=gnu11 -O2 -fomit-frame-pointer -fno-strict-aliasing -Wno-endif-labels -ffreestanding -fno-builtin \
+         -fno-tree-loop-distribute-patterns -idirafter $(VBCC)/targets/m68k-kick13/include
+GCC_RT = build/gcc_rt.o
+endif
+COMPILE = $(CC68K) $(CFLAGS)
+INCLUDES = -I$(NDK_INC) -Isrc -Ibuild
 
 .DEFAULT_GOAL := all
 
-# Rebuild when DEFS or COLOURS changes (make only sees timestamps otherwise).
+# Rebuild when GCC, DEFS or COLOURS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
 	@mkdir -p build
-	@echo '$(DEFS)' | cmp -s - $@ || echo '$(DEFS)' > $@
+	@command -v $(CC68K) > /dev/null || { echo "No C compiler: $(CC68K) not found. Install GCC 16.2 (see README.md), or use make GCC=/path/to/m68k-amigaos-gcc, or make GCC= for vbcc" >&2; exit 1; }
+	@echo 'GCC=$(GCC) $(DEFS)' | cmp -s - $@ || echo 'GCC=$(GCC) $(DEFS)' > $@
 build/colours.stamp: FORCE
 	@mkdir -p build
 	@echo '$(COLOURS)' | cmp -s - $@ || echo '$(COLOURS)' > $@
@@ -48,13 +69,17 @@ build/hud.font build/hudfont.h build/hudfont.inc &: tools/hudconv.py ../tools/os
 	cd .. && $(PY) amiga/tools/hudconv.py roms amiga/build
 
 build/%.o: src/%.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 $(OPT_$*) $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	$(COMPILE) $(OPT_$*) $(DEFS) -c $(INCLUDES) -o $@ $<
 
 # -DNOBLIT and -DNOPRI in DEFS also reach the assembly.
 build/bobs.o: src/bobs.s build/config.inc build/defs.stamp
 	vasmm68k_mot -quiet -Fhunk $(if $(findstring NOBLIT,$(DEFS)),-DNOBLIT=1) $(if $(findstring NOPRI,$(DEFS)),-DNOPRI=1) -o $@ $<
 
 build/hudcell.o: src/hudcell.s build/hudfont.inc
+	vasmm68k_mot -quiet -Fhunk -o $@ $<
+
+build/gcc_rt.o: src/gcc_rt.s
+	@mkdir -p build
 	vasmm68k_mot -quiet -Fhunk -o $@ $<
 
 build/assets.o: src/assets.s build/hud.font
@@ -65,7 +90,7 @@ PLAY_EXE = build/oscar-play
 PLAY_OBJ = build/play_main.o build/live_stage.o build/lzss_asm.o build/sprites_asm.o build/audio.o build/sfx_data.o build/bgm_waves.o build/overlay.o \
            build/scene.o build/blit.o build/copper.o build/hud.o \
            build/bobs.o build/hudcell.o build/assets.o \
-           build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o
+           build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o $(GCC_RT)
 
 build/trans/game_main.s build/trans/game_sub.s &: ../tools/trans6809.py ../disasm/oscar.sym ../out/cov.pkl
 	mkdir -p build/trans
@@ -82,10 +107,10 @@ build/trans/game_rt.o: src/game_rt.s
 	vasmm68k_mot -quiet -nosym -DLIVE_GAME=1 -Fhunk -o $@ $<
 
 build/live_stage.o: src/stage.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	$(COMPILE) $(OPT_live) -DLIVE_GAME $(DEFS) -c $(INCLUDES) -o $@ $<
 
 build/play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	$(COMPILE) $(OPT_live) -DLIVE_GAME $(DEFS) -c $(INCLUDES) -o $@ $<
 
 build/bgm_data.h build/bgm_waves.s &: tools/extract_bgm.py ../roms/ed12
 	@mkdir -p build
@@ -102,10 +127,10 @@ build/sfx_data.o: build/sfx_data.s
 	vasmm68k_mot -quiet -nosym -Fhunk -o $@ $<
 
 build/audio.o: src/audio.c $(wildcard src/*.h) build/config.h build/hudfont.h build/bgm_data.h build/sfx_data.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	$(COMPILE) $(OPT_live) -DLIVE_GAME $(DEFS) -c $(INCLUDES) -o $@ $<
 
 build/overlay.o: src/overlay.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
-	vc $(CONFIG) -c99 -O2 -size -DLIVE_GAME $(DEFS) -c -I$(NDK_INC) -Isrc -Ibuild -o $@ $<
+	$(COMPILE) $(OPT_live) -DLIVE_GAME $(DEFS) -c $(INCLUDES) -o $@ $<
 
 build/sprites_asm.o: src/sprites_asm.s
 	@mkdir -p build
@@ -182,7 +207,7 @@ bench: all
 # ---- 2-stage replay harness (renderer benchmarks + pixel-exact visual regression) ----
 REPLAY_EXE = build/oscar
 REPLAY_SRC = src/main.c src/scene.c src/stage.c src/recording.c src/blit.c src/copper.c src/hud.c
-REPLAY_OBJ = $(patsubst src/%.c,build/%.o,$(REPLAY_SRC)) build/bobs.o build/hudcell.o build/assets.o
+REPLAY_OBJ = $(patsubst src/%.c,build/%.o,$(REPLAY_SRC)) build/bobs.o build/hudcell.o build/assets.o $(GCC_RT)
 REPLAY_PACKS = build/stage1.pak build/stage7.pak build/stage1.rec build/stage7.rec
 
 ASSET_TOOLS = tools/convert_stage.py tools/convert_sprites.py tools/hudconv.py tools/pack_stage.py ../tools/oscar_emu.py
@@ -222,5 +247,6 @@ help:
 	@echo "  replay       Build 2-stage replay harness (oscar + stage1/7 packs & refs) for visual regression"
 	@echo "  bench-replay Run renderer-only raster-line benchmark on the 2-stage replay"
 	@echo "  clean        Remove build/"
+	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
 .PHONY: all run adf run-adf bench replay bench-replay clean help

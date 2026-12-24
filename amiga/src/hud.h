@@ -18,6 +18,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "compiler.h"
+
 #include "copper.h"
 
 #define HUD_COLS 32
@@ -34,7 +36,7 @@ bool hud_init(void);
 void hud_cleanup(void);
 uint32_t hud_chip_bytes(void);
 /** Sets what cell @p cell shows. */
-void hud_put(__reg("d0") uint16_t cell, __reg("d1") uint16_t word);
+void hud_put(REG("d0", uint16_t cell), REG("d1", uint16_t word));
 /** Empties every cell. */
 void hud_clear(void);
 /** Sets colour @p index (1-31; 0 is the strip's background) to a 12-bit colour. */
@@ -48,12 +50,12 @@ static inline void hud_colour(uint16_t index, uint16_t rgb) {
 /** A batch of changes: a cell count and a colour count, then that many (cell,
  *  word) pairs and that many (colour index, colour) pairs. Returns the address
  *  after the list. */
-const uint16_t *hud_update(__reg("a0") const uint16_t *list);
+const uint16_t *hud_update(REG("a0", const uint16_t *list));
 /** Draws the changed cells into the back buffer. */
 void hud_draw(void);
 /** Draws at most @p max_cells changed cells into the back buffer (0 = unlimited),
  *  leaving any remainder queued for the next picture so HUD flashes never spike frames. */
-void hud_draw_limit(__reg("d0") uint16_t max_cells);
+void hud_draw_limit(REG("d0", uint16_t max_cells));
 /** Shows the back buffer and the colours from the next frame top, and makes
  *  the other buffer the back one. Call it on FLIP_LINE, with the playfield's flip. */
 void hud_flip(void);

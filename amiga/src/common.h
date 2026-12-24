@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "compiler.h"
+
 #define SCREEN_WIDTH 256
 #define SCREEN_HEIGHT 240
 #define PLAYFIELD_HEIGHT SCREEN_HEIGHT
@@ -14,8 +16,8 @@
 // converted stages: the tile and bob data are stored in that many planes.
 #include "config.h"
 
-void wait_line(__reg("d0") uint16_t pos);
-void wait_line_leave(__reg("d0") uint16_t pos);
+void wait_line(REG("d0", uint16_t pos));
+void wait_line_leave(REG("d0", uint16_t pos));
 /** A clock in raster lines, advanced by sampling the beam: call it at least once
  *  per video frame or it loses one. */
 uint32_t clock_tick(void);
@@ -24,7 +26,7 @@ uint32_t clock_tick(void);
 
 /** Inline-safe atomic beam-line read: guards against the 68000's two 16-bit bus
  *  cycles reading VPOSR (bit 8) and VHPOSR (bits 7..0) across line 255->256.
- *  Implemented as a macro because vbcc does not inline `static inline` functions. */
+ *  Implemented as a macro because vbcc (make GCC=) does not inline `static inline` functions. */
 #define READ_BEAM_LINE_SAFE(out_var) \
   do { \
     uint16_t _bl = BEAM_LINE(); \

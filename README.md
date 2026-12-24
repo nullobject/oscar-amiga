@@ -19,8 +19,8 @@ with the transcoded arcade game logic running two 50 Hz ticks per picture.
 
 ## Quick Start (Playable 8-Stage Port)
 
-With the unzipped MAME `oscar` ROM set in `roms/` and `vbcc` (`+kick13`),
-`vasmm68k_mot`, `NDK_INC`, `xdftool`, and `fs-uae` installed:
+With the unzipped MAME `oscar` ROM set in `roms/` and GCC 16.2 for AmigaOS
+([below](#compilers)), `vbcc` (`+kick13`), `vasmm68k_mot`, `NDK_INC`, `xdftool`, and `fs-uae` installed:
 
 ```sh
 # 1. One-time stage palettes + coverage under out/ (from repo root)
@@ -39,6 +39,37 @@ make run-adf
 rebuild when tools or `COLOURS` change) all required assets, sprite packs, and
 binaries — use `make -j` to build the 8 stages in parallel, `make help` to list
 all targets, and `make clean` to wipe `amiga/build/` completely.
+
+### Compilers
+
+The C is compiled with GCC 16.2 from
+[m68k-amigaos-gcc](https://github.com/blitterstudio/m68k-amigaos-gcc). `make` takes the
+one in `~/.local/opt/amiga-gcc-16.2`, or else the `m68k-amigaos-gcc` in the PATH;
+`make GCC=/path/to/m68k-amigaos-gcc` takes another one. Only the compiler and its binutils
+are needed, not the libraries: vbcc's `vc` links the program, with vbcc's startup code and
+C library, so vbcc has to be installed too (in `$VBCC`, or else `/opt/amiga/vbcc`).
+
+`make GCC=` compiles with vbcc instead. The pictures are the same, but they take about 7%
+more raster lines, and 4 KB less chip RAM is free.
+
+These commands build GCC 16.2 in the home folder (they need a C++ compiler, flex, bison, gmp, mpfr and mpc):
+
+```sh
+P=$HOME/.local/opt/amiga-gcc-16.2
+mkdir -p ~/.local/src/amiga-gcc && cd ~/.local/src/amiga-gcc
+git clone --depth 1 -b amiga-2.46 https://github.com/AmigaPorts/binutils-gdb binutils
+git clone --depth 1 -b amiga16.2 https://github.com/AmigaPorts/gcc gcc
+mkdir build-binutils build-gcc
+cd build-binutils
+../binutils/configure --prefix=$P --target=m68k-amigaos --disable-werror --disable-nls --disable-gdb --disable-sim --disable-gprof --disable-gprofng --disable-libdecnumber --disable-readline --without-msgpack
+make -j8 MAKEINFO=true all-gas all-binutils all-ld
+make MAKEINFO=true install-gas install-binutils install-ld
+cd ../build-gcc
+export PATH=$P/bin:$PATH
+../gcc/configure --prefix=$P --target=m68k-amigaos --enable-languages=c --disable-nls --disable-libssp --disable-shared --disable-threads --disable-multilib --disable-lto --disable-bootstrap --disable-werror --without-headers --without-isl --without-zstd
+make -j8 MAKEINFO=true all-gcc
+make MAKEINFO=true install-gcc
+```
 
 ### Controls (`oscar-play`)
 
@@ -74,7 +105,7 @@ all targets, and `make clean` to wipe `amiga/build/` completely.
     and autopilot runs, per-frame statistics, CPU load, per-stage palettes,
     full-level map renders, 32-colour test
 - `disasm/` — labels and notes for the two 6809 programs (no ROM contents)
-- `amiga/` — the Amiga OCS port and replay prototype (`vbcc +kick13`, NDK 1.3, `fs-uae`)
+- `amiga/` — the Amiga OCS port and replay prototype (GCC 16.2 or `vbcc +kick13`, NDK 1.3, `fs-uae`)
   - `src/play_main.c`, `src/game_rt.s`, `src/sprites_asm.s`, `src/overlay.c` —
     playable 8-stage engine (`oscar-play`): runs the transcoded 68000 main + sub
     CPUs in lockstep, translates live MXC06 sprite RAM directly to 16×16, 16×32,
@@ -198,7 +229,7 @@ between (`empty_least`, `empty_most`). Linked into the program, the two
 stages would take 441K of the 518K, and no third would fit. (The figures are
 the bench build's, whose log of every picture takes 14K.)
 
-A change of stage keeps the display dark for 27 video frames, about half a
+A change of stage keeps the display dark for about 20 video frames, under half a
 second, reading from fs-uae's hard drive (`load_frames_*`). The display comes
 back on the stage's first complete picture.
 
@@ -208,9 +239,9 @@ On a stock A500 with **1 MB Chip RAM, 0 Slow RAM** (`--chip_memory=1024 --slow_m
 32 colours, live HUD, and 4-channel Paula SFX + BGM active:
 
 - **Stage 1 combat benchmark (`make bench`, or `make DEFS=-DBENCH`, 550 pictures / 1,102 ticks):**
-  - **546 / 550 pictures (99.3%) locked at 25 fps** (`took2=546`, `took3=4`, `took4=0`)
-  - Transcoded 68000 logic: **216 raster lines/picture** average (`t1=88`, `t2=127`), **295 max**
-  - Amiga drawing (HUD + tiles + erase + bobs + front): **209 lines/picture** average (`total_max=641` vs 626 budget)
+  - **550 / 550 pictures locked at 25 fps** (`took2=550`, `took3=0`, `took4=0`)
+  - Transcoded 68000 logic: **181 raster lines/picture** average (`t1=77`, `t2=104`), **243 max**
+  - Amiga drawing (HUD + tiles + erase + bobs + front): **191 lines/picture** average (`total_max=569` vs 626 budget)
   - 0 missing sprites; 1,100/1,100 frames verified bit-exact against `oscar_emu.py`
 - **2-disk bootable OFS floppy set (`make adf` / `make run-adf`):**
   - `build/oscar-play-disk1.adf` (`Oscar1`, ~88% used, 107 KB free): bootblock + `oscar-play` + LZSS-compressed `live1..4.pak`

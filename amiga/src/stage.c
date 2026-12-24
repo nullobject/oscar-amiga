@@ -18,7 +18,7 @@
 #include "audio.h"
 #endif
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 bool stage_not_found;
 uint16_t stage_bad_version, stage_want_version;
 
@@ -28,7 +28,7 @@ uint16_t stage_bad_version, stage_want_version;
 #define PACK_SECTIONS_MAX 10
 
 #if defined(LIVE_GAME)
-extern void lzss_decompress(__reg("a0") const uint8_t *src, __reg("a1") uint8_t *dst, __reg("d0") uint32_t dst_len);
+extern void lzss_decompress(REG("a0", const uint8_t *src), REG("a1", uint8_t *dst), REG("d0", uint32_t dst_len));
 #endif
 struct PackHeaderCommon {
   uint32_t magic;

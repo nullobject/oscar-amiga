@@ -24,7 +24,7 @@
 #include "common.h"
 #include "sfx_data.h"
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 extern struct ExecBase *SysBase;
 
 extern void audio_vbl_isr(void);
@@ -46,9 +46,11 @@ static inline void audio_lock(void) {
     custom.intena = INTF_VERTB;
     (void)*(volatile const uint16_t *)&custom.intenar;
   }
+  COMPILER_BARRIER();
 }
 
 static inline void audio_unlock(void) {
+  COMPILER_BARRIER();
   if (vbl_installed) custom.intena = INTF_SETCLR | INTF_VERTB;
 }
 
@@ -65,12 +67,14 @@ void audio_vbl_install(void) {
   *lvl3_vec = (uint32_t)audio_vbl_isr;
   custom.intreq = 0x7FFF;
   vbl_installed = 1;
+  COMPILER_BARRIER();
   custom.intena = INTF_SETCLR | INTF_INTEN | INTF_VERTB;
 }
 
 void audio_vbl_remove(void) {
   if (!vbl_installed) return;
   custom.intena = 0x7FFF;
+  COMPILER_BARRIER();
   *lvl3_vec = saved_lvl3;
   custom.intreq = 0x7FFF;
   vbl_installed = 0;

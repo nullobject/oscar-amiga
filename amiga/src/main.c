@@ -41,7 +41,7 @@
 #include "scene.h"
 #include "stage.h"
 
-extern struct Custom custom;
+extern volatile struct Custom custom;
 extern struct GfxBase *GfxBase;
 
 // The replay: these recordings, in this order.

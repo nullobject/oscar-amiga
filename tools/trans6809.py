@@ -1408,7 +1408,9 @@ class Transcoder:
             # Skip full sprites_build on Tick 1 of a 25fps pair (keep only dying score/sound & enemy_0E side effects!)
             if a == 0xAC70:
                 self.emit('\ttst.b\t_oscar_skip_sprdma')
-                self.emit('\tbne\tm_sprites_tick1')
+                self.emit('\tbeq.s\t.m_AC70_noskip')
+                self.emit('\tjmp\tm_sprites_tick1')
+                self.emit('.m_AC70_noskip:')
             # Mark HUD text palette dirty whenever palette_load ($E97C) or the 4-frame HUD shimmer ($EE3B) runs
             if a in (0xE97C, 0xEE3B):
                 self.emit('\tst\t_oscar_pal_dirty')
@@ -1686,7 +1688,7 @@ class Transcoder:
             self.emit('\tbpl.s\t.sb_ok')
             self.emit('\tori.b\t#$40,(a4,d3.w)')
             self.emit('\tmoveq\t#$15,d1')
-            self.emit('\tbra\tm_F704')
+            self.emit('\tjmp\tm_F704')
             self.emit('.sb_cl:')
             self.emit('\tclr.b\t(a0)')
             self.emit('.sb_ok:')
@@ -3242,7 +3244,7 @@ class Transcoder:
             self.emit('\tmove.b\t6(a0),$64(a4)')
             self.emit('\tmove.b\t2(a0),$61(a4)')
             self.emit('\tmove.b\t3(a0),$62(a4)')
-            self.emit('\tbsr\ts_C825')
+            self.emit('\tjsr\ts_C825')
             self.emit('\ttst.b\td0')
             self.emit('\tbpl.s\t.eb_ok')
             self.emit('\tori.b\t#$40,(a4,d3.w)')
@@ -3624,7 +3626,7 @@ class Transcoder:
 
         # ---- Branches ----
         BR_MAP = {
-            'BRA': 'bra', 'LBRA': 'bra',
+            'BRA': 'jmp', 'LBRA': 'jmp',
             'BRN': None, 'LBRN': None,
             'BEQ': 'beq', 'LBEQ': 'beq', 'BNE': 'bne', 'LBNE': 'bne',
             'BMI': 'bmi', 'LBMI': 'bmi', 'BPL': 'bpl', 'LBPL': 'bpl',
@@ -3634,15 +3636,30 @@ class Transcoder:
             'BGE': 'bge', 'LBGE': 'bge', 'BLT': 'blt', 'LBLT': 'blt',
             'BGT': 'bgt', 'LBGT': 'bgt', 'BLE': 'ble', 'LBLE': 'ble',
         }
+        INV_CC = {
+            'beq': 'bne', 'bne': 'beq',
+            'bmi': 'bpl', 'bpl': 'bmi',
+            'bvs': 'bvc', 'bvc': 'bvs',
+            'bcc': 'bcs', 'bcs': 'bcc',
+            'bhi': 'bls', 'bls': 'bhi',
+            'bge': 'blt', 'blt': 'bge',
+            'bgt': 'ble', 'ble': 'bgt',
+        }
         if mn in BR_MAP:
             m68 = BR_MAP[mn]
             if m68 is None:
                 return
             t = tg[0]
-            self.emit(f'\t{m68}\t{self.lbl(t)}')
+            if m68 in INV_CC and abs(t - a) >= 0x2000:
+                self.emit(f'\t{INV_CC[m68]}.s\t.lbr_{a:04X}')
+                self.emit(f'\tjmp\t{self.lbl(t)}')
+                self.emit(f'.lbr_{a:04X}:')
+            else:
+                self.emit(f'\t{m68}\t{self.lbl(t)}')
             return
         if mn in ('BSR', 'LBSR'):
-            self.emit(f'\tbsr\t{self.lbl(tg[0])}')
+            # vasm -opt-allbra shrinks in-range jsr to PC-relative bsr without warnings
+            self.emit(f'\tjsr\t{self.lbl(tg[0])}')
             return
         if mn == 'RTS':
             self.emit('\trts')
@@ -3658,12 +3675,12 @@ class Transcoder:
 
         # ---- Direct / Indirect JMP & JSR ----
         if mn in ('JMP', 'JSR'):
-            if kind == 'ext':
-                # Use PC-relative bra/bsr (2-4B, no hunk reloc; vasm -opt-allbra relaxes >32KB to jmp/jsr)
-                rel68 = 'bra' if mn == 'JMP' else 'bsr'
-                self.emit(f'\t{rel68}\t{self.lbl(val)}')
-                return
             op68 = 'jmp' if mn == 'JMP' else 'jsr'
+            if kind == 'ext':
+                # vasm -opt-allbra shrinks in-range jmp/jsr to PC-relative bra/bsr (2-4B, no reloc)
+                # and keeps >32KB targets as absolute jmp/jsr without warning 2047
+                self.emit(f'\t{op68}\t{self.lbl(val)}')
+                return
             # Indirect jump table dispatch!
             assert a in self.site_tables, f'{self.which} {a:04X}: unhandled indirect {text}'
             mode, tab_addr, reg_or_off, acc = self.site_tables[a]
@@ -4381,15 +4398,15 @@ class Transcoder:
             ]
         for name, addr in exports:
             self.emit(f'\txdef\t_{name}')
-        # External runtime helpers
-        for ext in ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
-                    '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
-                    '_oscar_last_sound', '_oscar_push_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
-                    '_oscar_skip_sprdma', '_oscar_pal_dirty', '_oscar_hud_dirty',
-                    '_oscar_set_bank', '_oscar_sub_both', '_oscar_sub_phase1', '_oscar_sub_phase2',
-                    '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
-                    f'_oscar_rd_a0_{self.pfx}', '_rd_rom_page'):
-            self.emit(f'\txref\t{ext}')
+        # External runtime helpers (emit xrefs only for symbols actually referenced below)
+        externals = ('_oscar_ram', '_oscar_in0', '_oscar_in1', '_oscar_in2', '_oscar_vblank',
+                     '_oscar_dsw0', '_oscar_dsw1', '_oscar_ctrl', '_oscar_scroll_x', '_oscar_scroll_y',
+                     '_oscar_last_sound', '_oscar_push_sound', '_oscar_h', '_oscar_daa', '_oscar_sprite_dma',
+                     '_oscar_skip_sprdma', '_oscar_pal_dirty', '_oscar_hud_dirty',
+                     '_oscar_set_bank', '_oscar_sub_both', '_oscar_sub_phase1', '_oscar_sub_phase2',
+                     '_oscar_sub_command', '_oscar_main_irq', '_oscar_vblank_hook',
+                     f'_oscar_rd_a0_{self.pfx}', '_rd_rom_page')
+        xref_pos = len(self.out)
 
         # Emit export aliases
         exp_by_addr = collections.defaultdict(list)
@@ -4490,6 +4507,11 @@ class Transcoder:
             self.emit('\tcnop\t0,2')
             self.emit('_oscar_sub_ptab:')
             self._emit_words(self.page_ofs)
+        used_syms = set()
+        for line in self.out[xref_pos:]:
+            code_part = line.split(';', 1)[0]
+            used_syms.update(re.findall(r'[A-Za-z_.][A-Za-z0-9_.]*', code_part))
+        self.out[xref_pos:xref_pos] = [f'\txref\t{ext}' for ext in externals if ext in used_syms]
         return '\n'.join(self.out) + '\n'
 
     def _emit_packed_bytes(self, buf):

@@ -178,8 +178,8 @@ run: all
 # Two-disk bootable OFS floppy set for oscar-play (LZSS-compressed live1..8.pak):
 #   Disk 1 (Oscar1): Boot + oscar-play + title/ending + Stages 1-4 (~745K)
 #   Disk 2 (Oscar2): title/ending + Stages 5-8 (~515K)
-PLAY_ADF1 = build/oscar-play-disk1.adf
-PLAY_ADF2 = build/oscar-play-disk2.adf
+PLAY_ADF1 = build/oscar-disk1.adf
+PLAY_ADF2 = build/oscar-disk2.adf
 adf: all
 	rm -f $(PLAY_ADF1) $(PLAY_ADF2)
 	mkdir -p build/s
@@ -241,7 +241,7 @@ help:
 	@echo "Targets:"
 	@echo "  all          Build oscar-play, title/ending/stage1-8 packs, and verify sprites (default)"
 	@echo "  run          Build and boot oscar-play in fs-uae (HD)"
-	@echo "  adf          Build 2-disk bootable OFS floppy set (oscar-play-disk1.adf + disk2.adf)"
+	@echo "  adf          Build 2-disk bootable OFS floppy set (oscar-disk1.adf + oscar-disk2.adf)"
 	@echo "  run-adf      Build and boot the 2-disk floppy set in fs-uae"
 	@echo "  bench        Run full oscar-play performance & FPS regression gates (BENCH_FAST=1 skips wall-clock)"
 	@echo "  replay       Build 2-stage replay harness (oscar + stage1/7 packs & refs) for visual regression"

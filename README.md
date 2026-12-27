@@ -31,7 +31,7 @@ python3 -I tools/stages.py
 # 2. Build everything (stage packs, sprites, audio, transcoded logic) and play in FS-UAE
 cd amiga && make run
 
-# Or build and boot the 2-disk OFS floppy set (oscar-play-disk1.adf + disk2.adf)
+# Or build and boot the 2-disk OFS floppy set (oscar-disk1.adf + oscar-disk2.adf)
 make run-adf
 ```
 
@@ -244,11 +244,11 @@ On a stock A500 with **1 MB Chip RAM, 0 Slow RAM** (`--chip_memory=1024 --slow_m
   - Amiga drawing (HUD + tiles + erase + bobs + front): **191 lines/picture** average (`total_max=569` vs 626 budget)
   - 0 missing sprites; 1,100/1,100 frames verified bit-exact against `oscar_emu.py`
 - **2-disk bootable OFS floppy set (`make adf` / `make run-adf`):**
-  - `build/oscar-play-disk1.adf` (`Oscar1`, ~88% used, 107 KB free): bootblock + `oscar-play` + LZSS-compressed `live1..4.pak`
-  - `build/oscar-play-disk2.adf` (`Oscar2`, ~58% used, 380 KB free): LZSS-compressed `live5..8.pak`
+  - `build/oscar-disk1.adf` (`Oscar1`, ~88% used, 107 KB free): bootblock + `oscar-play` + LZSS-compressed `live1..4.pak`
+  - `build/oscar-disk2.adf` (`Oscar2`, ~58% used, 380 KB free): LZSS-compressed `live5..8.pak`
   - Works with two floppy drives (`DF0:` + `DF1:` automatic load) or a single drive (prompts to swap disks cleanly)
   - All 8 stages verified booting directly from `DF0:` + `DF1:` on 1 MB Chip-only (`480/480` locked 25 fps, `0` missing sprites, `10–45 KB` Chip RAM free per stage)
-  - Write to real floppies with a Greaseweazle (`gw write --format amiga.amigados build/oscar-play-disk1.adf` and `disk2.adf`), or boot in `fs-uae` at real drive speed with `make run-adf`
+  - Write to real floppies with a Greaseweazle (`gw write --format amiga.amigados build/oscar-disk1.adf` and `build/oscar-disk2.adf`), or boot in `fs-uae` at real drive speed with `make run-adf`
 - **Useful `DEFS` build flags for `oscar-play`:**
   - `DEFS=-DBENCH` — run 550 autopilot pictures on Stage 1 and write `build/play_result.txt`
   - `DEFS=-DTEST_ALL_STAGES` — load and play 60 pictures of each Stage 1–8 and write per-stage stats

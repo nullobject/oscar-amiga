@@ -241,6 +241,10 @@ whdload: $(WHD_LHA)
 bench: all
 	./tools/bench_play.sh
 
+# Regenerate Arcade-vs-Amiga visual tile & sprite atlases in ../out/atlas/ (pass STAGE=1..8 for one stage).
+atlas: $(LIVE_PACKS) tools/atlas.py tools/enemy_spec.py tools/build_stage_sprites.py
+	cd .. && $(PY) amiga/tools/atlas.py roms out/stages/stagepal.pkl amiga/build out/atlas $(STAGE)
+
 # ---- 2-stage replay harness (renderer benchmarks + pixel-exact visual regression) ----
 REPLAY_EXE = build/oscar
 REPLAY_SRC = src/main.c src/scene.c src/stage.c src/recording.c src/blit.c src/copper.c src/hud.c
@@ -282,9 +286,10 @@ help:
 	@echo "  run-adf      Build and boot the 2-disk floppy set in fs-uae"
 	@echo "  whdload      Build native WHDLoad v17 package (build/oscar-whdload.lha)"
 	@echo "  bench        Run full oscar-play performance & FPS regression gates (BENCH_FAST=1 skips wall-clock)"
+	@echo "  atlas        Generate Arcade-vs-Amiga sprite, tile/front-mask, and stage atlases in ../out/atlas/ (STAGE=n optional)"
 	@echo "  replay       Build 2-stage replay harness (oscar + stage1/7 packs & refs) for visual regression"
 	@echo "  bench-replay Run renderer-only raster-line benchmark on the 2-stage replay"
 	@echo "  clean        Remove build/"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run adf run-adf whdload bench replay bench-replay clean help
+.PHONY: all run adf run-adf whdload bench atlas replay bench-replay clean help

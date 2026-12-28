@@ -260,3 +260,14 @@ On a stock A500 with **1 MB Chip RAM, 0 Slow RAM** (`--chip_memory=1024 --slow_m
 
 The MAME driver (`src/mame/dataeast/oscar.cpp`, `decbac06.cpp`, `decmxc06.cpp`,
 `decrmc3.cpp`) is the hardware reference.
+
+## License
+
+The original source code, tools, and documentation in this repository are
+licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0`).
+Files that carry an explicit permissive header (such as `amiga/src/blit.c` and
+`amiga/src/blit.h`) remain available under their stated terms as well.
+
+*Psycho-Nics Oscar* and its original arcade ROMs, artwork, and audio remain the
+property of their respective rights holders and are not included in this
+repository.

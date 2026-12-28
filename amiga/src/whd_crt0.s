@@ -15,7 +15,7 @@ resload_LoadFileOffset  equ     $4C
 
 _custom equ     $dff000
 
-        section code,code
+        section .text,code
 
 _whd_entry:
         movem.l d2-d7/a2-a6,-(sp)

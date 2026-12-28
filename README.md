@@ -19,8 +19,9 @@ with the transcoded arcade game logic running two 50 Hz ticks per picture.
 
 ## Quick Start (Playable 8-Stage Port)
 
-With the unzipped MAME `oscar` ROM set in `roms/` and GCC 16.2 for AmigaOS
-([below](#compilers)), `vbcc` (`+kick13`), `vasmm68k_mot`, `NDK_INC`, `xdftool`, and `fs-uae` installed:
+With the unzipped MAME `oscar` ROM set in `roms/` and the AmigaPorts
+`m68k-amigaos-gcc` 16.2 toolchain ([below](#compilers)), `xdftool`, and
+`fs-uae` installed:
 
 ```sh
 # 1. One-time stage palettes + coverage under out/ (from repo root)
@@ -45,34 +46,26 @@ all targets, and `make clean` to wipe `amiga/build/` completely.
 
 ### Compilers
 
-The C is compiled with GCC 16.2 from
-[m68k-amigaos-gcc](https://github.com/blitterstudio/m68k-amigaos-gcc). `make` takes the
-one in `~/.local/opt/amiga-gcc-16.2`, or else the `m68k-amigaos-gcc` in the PATH;
-`make GCC=/path/to/m68k-amigaos-gcc` takes another one. Only the compiler and its binutils
-are needed, not the libraries: vbcc's `vc` links the program, with vbcc's startup code and
-C library, so vbcc has to be installed too (in `$VBCC`, or else `/opt/amiga/vbcc`).
+The C is compiled and linked with the full
+[AmigaPorts/m68k-amigaos-gcc](https://github.com/AmigaPorts/m68k-amigaos-gcc)
+16.2 toolchain (`-mcrt=nix13` for AmigaDOS / ADF builds, `-nostdlib -lgcc` for
+WHDLoad), which bundles GCC 16.2, `libnix`, NDK 1.3 headers, and `vasmm68k_mot`
+— no separate `vbcc` or `NDK_INC` installation is required.
 
-`make GCC=` compiles with vbcc instead. The pictures are the same, but they take about 7%
-more raster lines, and 4 KB less chip RAM is free.
+`make` automatically looks in `~/.local/opt/m68k-amigaos-gcc`, `/opt/amiga`, or
+`PATH`; pass `make GCC=/path/to/m68k-amigaos-gcc` to override.
 
-These commands build GCC 16.2 in the home folder (they need a C++ compiler, flex, bison, gmp, mpfr and mpc):
+Install the prebuilt Linux release tarball into `~/.local/opt/m68k-amigaos-gcc`:
 
 ```sh
-P=$HOME/.local/opt/amiga-gcc-16.2
-mkdir -p ~/.local/src/amiga-gcc && cd ~/.local/src/amiga-gcc
-git clone --depth 1 -b amiga-2.46 https://github.com/AmigaPorts/binutils-gdb binutils
-git clone --depth 1 -b amiga16.2 https://github.com/AmigaPorts/gcc gcc
-mkdir build-binutils build-gcc
-cd build-binutils
-../binutils/configure --prefix=$P --target=m68k-amigaos --disable-werror --disable-nls --disable-gdb --disable-sim --disable-gprof --disable-gprofng --disable-libdecnumber --disable-readline --without-msgpack
-make -j8 MAKEINFO=true all-gas all-binutils all-ld
-make MAKEINFO=true install-gas install-binutils install-ld
-cd ../build-gcc
-export PATH=$P/bin:$PATH
-../gcc/configure --prefix=$P --target=m68k-amigaos --enable-languages=c --disable-nls --disable-libssp --disable-shared --disable-threads --disable-multilib --disable-lto --disable-bootstrap --disable-werror --without-headers --without-isl --without-zstd
-make -j8 MAKEINFO=true all-gcc
-make MAKEINFO=true install-gcc
+mkdir -p ~/.local/opt/m68k-amigaos-gcc
+curl -fsSL https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/v16.2-rc29/m68k-amigaos-gcc-16.2-rc29-x86_64-linux.tar.xz \
+  | tar -xJ -C ~/.local/opt/m68k-amigaos-gcc --strip-components=1
 ```
+
+`make GCC=` compiles and links with `vbcc` (`+kick13` + `vlink` + `NDK_INC`)
+instead. The pictures are the same, but they take about 7% more raster lines and
+leave less Chip RAM free.
 
 ### Controls (`oscar-play`)
 

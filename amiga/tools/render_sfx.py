@@ -1120,11 +1120,16 @@ def write_wav(path, samples_f, rate):
         wf.writeframes(s16.tobytes())
 
 
-def fmt_dc_b(data):
+def fmt_dc_b(data, gas=False):
     lines = []
-    for i in range(0, len(data), 16):
-        chunk = ",".join(f"${b:02x}" for b in data[i:i + 16])
-        lines.append(f"        dc.b    {chunk}")
+    if gas:
+        for i in range(0, len(data), 16):
+            chunk = ",".join(f"0x{b:02x}" for b in data[i:i + 16])
+            lines.append(f"        .byte   {chunk}")
+    else:
+        for i in range(0, len(data), 16):
+            chunk = ",".join(f"${b:02x}" for b in data[i:i + 16])
+            lines.append(f"        dc.b    {chunk}")
     return lines
 
 
@@ -1133,6 +1138,7 @@ def main():
     ap.add_argument("ed12_path")
     ap.add_argument("out_s")
     ap.add_argument("out_h")
+    ap.add_argument("--gas", action="store_true", help="Emit GNU as (.section .datachip) syntax")
     ap.add_argument("--wav-dir", default=None, help="Optional directory for WAV previews")
     ap.add_argument("--report", action="store_true", help="Print per-SFX summary table")
     args = ap.parse_args()
@@ -1183,22 +1189,36 @@ def main():
 
     # Emit assembly Chip RAM hunk
     os.makedirs(os.path.dirname(args.out_s) or ".", exist_ok=True)
-    s_lines = [
-        "; Auto-generated from roms/ed12 by amiga/tools/render_sfx.py -- do not commit.",
-        "; Zero-copy Chip RAM hunk: 4B silence + YM2203-rendered 8-bit SFX PCM.",
-        "        xdef    _sfx_chip_data",
-        "",
-        "        section sfx,data_c",
-        "        even",
-        "_sfx_chip_data:",
-        "; Silence (0..3)",
-    ]
-    s_lines.extend(fmt_dc_b(blob[:4]))
+    if args.gas:
+        s_lines = [
+            "/* Auto-generated from roms/ed12 by amiga/tools/render_sfx.py -- do not commit. */",
+            "        .globl  _sfx_chip_data",
+            "",
+            "        .section .datachip",
+            "        .align  2",
+            "_sfx_chip_data:",
+            "/* Silence (0..3) */",
+        ]
+    else:
+        s_lines = [
+            "; Auto-generated from roms/ed12 by amiga/tools/render_sfx.py -- do not commit.",
+            "; Zero-copy Chip RAM hunk: 4B silence + YM2203-rendered 8-bit SFX PCM.",
+            "        xdef    _sfx_chip_data",
+            "",
+            "        section sfx,data_c",
+            "        even",
+            "_sfx_chip_data:",
+            "; Silence (0..3)",
+        ]
+    s_lines.extend(fmt_dc_b(blob[:4], gas=args.gas))
     for cmd in range(0x04, 0x29):
         if cmd in unique_meta:
             ofs, _, _, _, n_bytes, rate, name = unique_meta[cmd]
-            s_lines.append(f"; 0x{cmd:02X} {name} ({n_bytes}B @{rate}Hz)")
-            s_lines.extend(fmt_dc_b(blob[ofs:ofs + n_bytes]))
+            if args.gas:
+                s_lines.append(f"/* 0x{cmd:02X} {name} ({n_bytes}B @{rate}Hz) */")
+            else:
+                s_lines.append(f"; 0x{cmd:02X} {name} ({n_bytes}B @{rate}Hz)")
+            s_lines.extend(fmt_dc_b(blob[ofs:ofs + n_bytes], gas=args.gas))
     with open(args.out_s, "w") as f:
         f.write("\n".join(s_lines) + "\n")
 

@@ -61,6 +61,16 @@
 extern volatile struct Custom custom;
 extern struct GfxBase *GfxBase;
 
+#if defined(__libnix__) && !defined(WHDLOAD)
+/* libnix defaults to a 16 KB malloc pool (__MEMORY_STEP) and 8 KB stdio buffer
+ * (__BUFSIZE), both allocated from Chip RAM on a 1 MB Chip-only A500. Keeping
+ * them small frees ~12 KB of Chip RAM for stages. */
+static unsigned long oscar_mstep = 512;
+static unsigned long oscar_bufsize = 256;
+unsigned long *__MEMORY_STEP = &oscar_mstep;
+unsigned long *__BUFSIZE = &oscar_bufsize;
+#endif
+
 /* Transcoded 6809->68000 game logic interface (game_rt.s) */
 extern uint8_t oscar_ram[16384];
 extern uint8_t oscar_sprbuf[2048];

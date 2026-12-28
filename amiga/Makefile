@@ -158,7 +158,7 @@ build/live%.pak: $(LIVE_ASSET_TOOLS) ../out/stages/stagepal.pkl build/colours.st
 	cd .. && $(PY) amiga/tools/build_stage_sprites.py roms out/stages/stagepal.pkl pkl $$(($* - 1)) amiga/build/live_stage$*
 	$(PY) tools/pack_stage.py build/live_stage$* $@
 
-build/live-verify.stamp: $(LIVE_PACKS) tools/verify_live_sprites.py tools/enemy_spec.py tools/build_stage_sprites.py ../tools/oscar_emu.py
+build/live-verify.stamp: $(LIVE_PACKS) src/scene.c tools/verify_live_sprites.py tools/enemy_spec.py tools/build_stage_sprites.py ../tools/oscar_emu.py
 	cd .. && $(PY) amiga/tools/verify_live_sprites.py roms out/stages/stagepal.pkl amiga/build
 	@touch $@
 

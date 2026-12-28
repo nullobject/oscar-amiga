@@ -596,7 +596,7 @@ def main():
                 tx, ty, bid = c_res[(cd, fx, fy)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue
-            if alias_fy1 and fy == 1 and cd not in (0x3F, 0x41B, 0x41E) and (cd, fx, 0) in c_res:
+            if alias_fy1 and fy == 1 and cd not in (0x3F, 0x41B, 0x41E) and not (0x264 <= cd <= 0x26B) and (cd, fx, 0) in c_res:
                 tx, ty, bid = c_res[(cd, fx, 0)]
                 by_code.setdefault(cd, []).append((col, fx, fy, tx, ty, bid))
                 continue

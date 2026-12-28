@@ -18,11 +18,12 @@ extern uint32_t scene_front_blits; // front cells redrawn so far
 // running when a phase ends is charged to the next one; the last waits for its own.
 #define SCENE_PHASES 4
 extern uint16_t scene_phase[SCENE_PHASES];
-extern uint16_t scene_dropped; // bobs skipped for want of rect slots
+extern uint16_t scene_dropped;    // bobs skipped for want of rect slots
+extern uint16_t scene_flip_fails; // H-flip bobs forced to draw unflipped (should always be 0)
 
 /** Allocates the display buffers. */
 bool scene_init(void);
-/** Pre-allocates the 16 KB Chip RAM runtime H-flip bob cache alongside the
+/** Pre-allocates the 12 KB Chip RAM runtime H-flip bob cache alongside the
  *  display buffers so stage transitions never fragment Chip RAM. */
 bool scene_init_flip_cache(void);
 void scene_cleanup(void);

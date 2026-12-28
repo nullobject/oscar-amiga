@@ -125,6 +125,7 @@ extern int16_t front_last_col;              // the map's last column
 extern int32_t front_row_bytes;             // bytes in a row of front_map
 // And these here.
 uint16_t scene_dropped;
+uint16_t scene_flip_fails;
 // Front cells touched by this picture's bobs. front_map is the stage's front
 // ids, with FRONT_SOLID set where the whole tile is in front of the sprites. A
 // cell is marked there while it is on the list, so each is redrawn once.
@@ -173,7 +174,7 @@ struct FlipSlot {
   uint16_t sz;    // byte size inside flip_pool
   uint16_t stamp; // flip_frame when last used
 };
-static uint8_t *flip_pool;       // 16 KB Chip RAM on-demand H-flip cache (allocated at init for live stages)
+static uint8_t *flip_pool;       // 12 KB Chip RAM on-demand H-flip cache (allocated at init for live stages)
 static int16_t *flip_slot;       // per src bob id -> cached bob_info index, or -1
 static struct FlipSlot flip_meta[FLIP_SLOTS];
 static uint16_t flip_next_slot;
@@ -568,16 +569,20 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
   front_end = front_list + MAX_FRONT;
 }
 
-static uint16_t flip_resolve_one(uint16_t src_id, uint16_t stamp, uint8_t *waited_blits) {
-  if (src_id >= flip_num_bobs) return src_id;
+/* Try to place H-flipped bob @p src_id in flip_pool without disturbing any
+ * slot already marked with @p stamp (used in the current batch). Scans past
+ * hot slots (wrapping once) so scattered cache hits never block misses.
+ * Returns the cached bob_info index >= flip_num_bobs, or -1 if full/fragmented. */
+static int16_t flip_try_alloc(uint16_t src_id, uint16_t stamp, uint8_t *waited_blits) {
+  if (src_id >= flip_num_bobs) return -1;
   int16_t cid = flip_slot[src_id];
   if (cid >= 0) {
     flip_meta[(uint16_t)cid - flip_num_bobs].stamp = stamp;
-    return (uint16_t)cid;
+    return cid;
   }
   const struct BobInfo *sbi = &bob_info[src_id];
   uint32_t need32 = (uint32_t)sbi->h * sbi->row_bytes * 2U;
-  if (need32 == 0 || need32 > FLIP_POOL_BYTES) return src_id;
+  if (need32 == 0 || need32 > FLIP_POOL_BYTES) return -1;
   uint16_t need = (uint16_t)need32;
 
   uint16_t slot = FLIP_SLOTS;
@@ -589,84 +594,172 @@ static uint16_t flip_resolve_one(uint16_t src_id, uint16_t stamp, uint8_t *waite
       break;
     }
   }
-  if (slot >= FLIP_SLOTS) return src_id;
+  if (slot >= FLIP_SLOTS) return -1;
 
+  /* Scan forward from flip_pool_ofs (wrapping to 0 at most once) to find a
+   * contiguous [ofs, ofs + need) that overlaps no current-batch slot. */
   uint16_t ofs = flip_pool_ofs;
-  if ((uint32_t)ofs + need > FLIP_POOL_BYTES) ofs = 0;
-  uint16_t end = (uint16_t)(ofs + need);
-
-  /* Collect overlapping slots; abort if any was already used in this picture */
-  uint8_t evict[FLIP_SLOTS];
-  uint8_t any_evict = 0;
-  for (uint16_t s = 0; s < FLIP_SLOTS; s++) {
-    struct FlipSlot *m = &flip_meta[s];
-    uint8_t hit = 0;
-    if (m->owner >= 0) {
-      if (s == slot || (m->off < end && (uint16_t)(m->off + m->sz) > ofs)) {
-        if (m->stamp == stamp) return src_id;
-        hit = 1;
-        any_evict = 1;
+  uint8_t wrapped = 0;
+  if ((uint32_t)ofs + need > FLIP_POOL_BYTES) {
+    ofs = 0;
+    wrapped = 1;
+  }
+  uint16_t limit_ofs = wrapped ? flip_pool_ofs : FLIP_POOL_BYTES;
+  for (uint16_t tries = 0; tries <= FLIP_SLOTS + 1; tries++) {
+    if ((uint32_t)ofs + need > FLIP_POOL_BYTES) {
+      if (wrapped) return -1;
+      ofs = 0;
+      wrapped = 1;
+      limit_ofs = flip_pool_ofs;
+    }
+    if (wrapped && ofs >= limit_ofs) return -1;
+    uint16_t end = (uint16_t)(ofs + need);
+    uint16_t blocker_end = 0;
+    for (uint16_t s = 0; s < FLIP_SLOTS; s++) {
+      const struct FlipSlot *m = &flip_meta[s];
+      if (m->owner >= 0 && m->stamp == stamp) {
+        uint16_t mend = (uint16_t)(m->off + m->sz);
+        if (m->off < end && mend > ofs) {
+          if (mend > blocker_end) blocker_end = mend;
+        }
       }
     }
-    evict[s] = hit;
-  }
-  if (any_evict) {
-    if (!*waited_blits) {
-      blits_finish();
-      *waited_blits = 1;
+    if (blocker_end == 0) {
+      for (uint16_t s = 0; s < FLIP_SLOTS; s++) {
+        struct FlipSlot *m = &flip_meta[s];
+        if (m->owner >= 0 && (s == slot || (m->off < end && (uint16_t)(m->off + m->sz) > ofs))) {
+          if (!*waited_blits) {
+            blits_finish();
+            *waited_blits = 1;
+          }
+          flip_slot[m->owner] = -1;
+          m->owner = -1;
+          m->sz = 0;
+        }
+      }
+      uint16_t new_cid = (uint16_t)(flip_num_bobs + slot);
+      bob_hflip_into(sbi, &bob_info[new_cid], flip_pool + ofs);
+      flip_slot[src_id] = (int16_t)new_cid;
+      flip_meta[slot].owner = (int16_t)src_id;
+      flip_meta[slot].off = ofs;
+      flip_meta[slot].sz = need;
+      flip_meta[slot].stamp = stamp;
+      flip_pool_ofs = end;
+      flip_next_slot = (uint16_t)(slot + 1);
+      if (flip_next_slot >= FLIP_SLOTS) flip_next_slot = 0;
+      return (int16_t)new_cid;
     }
-    for (uint16_t s = 0; s < FLIP_SLOTS; s++) {
-      if (!evict[s]) continue;
-      flip_slot[flip_meta[s].owner] = -1;
-      flip_meta[s].owner = -1;
-      flip_meta[s].sz = 0;
-    }
+    ofs = blocker_end;
   }
-  uint16_t new_cid = (uint16_t)(flip_num_bobs + slot);
-  bob_hflip_into(sbi, &bob_info[new_cid], flip_pool + ofs);
-  flip_slot[src_id] = (int16_t)new_cid;
-  flip_meta[slot].owner = (int16_t)src_id;
-  flip_meta[slot].off = ofs;
-  flip_meta[slot].sz = need;
-  flip_meta[slot].stamp = stamp;
-  flip_pool_ofs = end;
-  flip_next_slot = (uint16_t)(slot + 1);
-  if (flip_next_slot >= FLIP_SLOTS) flip_next_slot = 0;
-  return new_cid;
+  return -1;
+}
+
+static void draw_bobs_chunked(const uint16_t *records, uint16_t count) {
+  for (; count > 16; count -= 16, records += 16 * 3) {
+    bobs_draw(records, 16);
+    clock_tick();
+  }
+  if (count > 0) bobs_draw(records, count);
 }
 
 void scene_bobs(const uint16_t *records, uint16_t count) {
   uint32_t t = clock_tick();
   if (flip_pool && flip_slot && count > 0) {
-    /* Resolve any H-flip bob IDs (bit 14 set) in a single pass via the 16 KB
-     * ring-buffered Chip-RAM cache (evicts only oldest overlapping bytes). */
-    uint16_t *p = (uint16_t *)records + 2;
-    uint16_t stamp = ++flip_frame;
-    if (stamp == 0) {
-      for (uint16_t s = 0; s < FLIP_SLOTS; s++) flip_meta[s].stamp = 0;
-      stamp = flip_frame = 1;
-    }
-    uint8_t waited_blits = 0;
-    for (uint16_t i = count; i > 0; i--, p += 3) {
-      uint16_t raw = *p;
-      if (!(raw & 0x4000)) continue;
-      uint16_t sid = (uint16_t)(raw & 0x3FFF);
-      int16_t cid = (sid < flip_num_bobs) ? flip_slot[sid] : -1;
-      uint16_t use_id;
-      if (cid >= 0) {
-        flip_meta[(uint16_t)cid - flip_num_bobs].stamp = stamp;
-        use_id = (uint16_t)cid;
-      } else {
-        use_id = flip_resolve_one(sid, stamp, &waited_blits);
+    /* Resolve H-flip bob IDs (bit 14 set) via the 12 KB Chip-RAM cache:
+     * 1. Pre-mark all already-cached bobs in this batch so earlier misses never
+     *    evict a bob needed later in the same frame.
+     * 2. Allocate misses via gap-scan; if fragmentation prevents a contiguous
+     *    gap, compact once from offset 0 before touching records[].
+     * 3. If a single extreme frame still exceeds FLIP_POOL_BYTES or FLIP_SLOTS,
+     *    draw the resolved prefix, wait for the blitter, reset, and continue so
+     *    no bob ever falls back to unflipped. */
+    uint16_t *rw = (uint16_t *)records;
+    uint16_t batch_start = 0;
+    while (batch_start < count) {
+      uint16_t stamp = ++flip_frame;
+      if (stamp == 0) {
+        for (uint16_t s = 0; s < FLIP_SLOTS; s++) flip_meta[s].stamp = 0;
+        stamp = flip_frame = 1;
       }
-      *p = (uint16_t)(use_id | (raw & 0x8000));
+      uint8_t any_flip = 0;
+      uint8_t any_miss = 0;
+      uint16_t base3 = (uint16_t)(batch_start * 3U);
+      uint16_t *p = rw + base3 + 2;
+      for (uint16_t i = batch_start; i < count; i++, p += 3) {
+        uint16_t raw = *p;
+        if (!(raw & 0x4000)) continue;
+        any_flip = 1;
+        uint16_t sid = (uint16_t)(raw & 0x3FFF);
+        if (sid < flip_num_bobs) {
+          int16_t cid = flip_slot[sid];
+          if (cid >= 0) {
+            flip_meta[(uint16_t)cid - flip_num_bobs].stamp = stamp;
+          } else {
+            any_miss = 1;
+          }
+        }
+      }
+      if (!any_flip) {
+        draw_bobs_chunked(rw + base3, (uint16_t)(count - batch_start));
+        break;
+      }
+
+      uint16_t batch_end = count;
+      if (any_miss) {
+        uint8_t waited_blits = 0;
+        uint8_t compacted = 0;
+        uint16_t i = batch_start;
+        p = rw + base3 + 2;
+        while (i < count) {
+          uint16_t raw = *p;
+          if (raw & 0x4000) {
+            uint16_t sid = (uint16_t)(raw & 0x3FFF);
+            if (sid < flip_num_bobs && flip_slot[sid] < 0) {
+              if (flip_try_alloc(sid, stamp, &waited_blits) < 0) {
+                if (!compacted) {
+                  if (!waited_blits) {
+                    blits_finish();
+                    waited_blits = 1;
+                  }
+                  flip_cache_reset();
+                  stamp = flip_frame;
+                  compacted = 1;
+                  i = batch_start;
+                  p = rw + base3 + 2;
+                  continue;
+                }
+                if (i > batch_start) {
+                  batch_end = i;
+                  break;
+                }
+                scene_flip_fails++;
+              }
+            }
+          }
+          i++;
+          p += 3;
+        }
+      }
+
+      p = rw + base3 + 2;
+      for (uint16_t i = batch_start; i < batch_end; i++, p += 3) {
+        uint16_t raw = *p;
+        if (!(raw & 0x4000)) continue;
+        uint16_t sid = (uint16_t)(raw & 0x3FFF);
+        int16_t cid = (sid < flip_num_bobs) ? flip_slot[sid] : -1;
+        uint16_t use_id = (cid >= 0) ? (uint16_t)cid : sid;
+        *p = (uint16_t)(use_id | (raw & 0x8000));
+      }
+      draw_bobs_chunked(rw + base3, (uint16_t)(batch_end - batch_start));
+      if (batch_end < count) {
+        blits_finish();
+        flip_cache_reset();
+      }
+      batch_start = batch_end;
     }
+  } else {
+    draw_bobs_chunked(records, count);
   }
-  for (; count > 16; count -= 16, records += 16 * 3) {
-    bobs_draw(records, 16);
-    clock_tick();
-  }
-  bobs_draw(records, count);
   PHASE(2, t);
 }
 

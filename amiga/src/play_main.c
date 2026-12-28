@@ -1358,9 +1358,10 @@ int main(void) {
   extern uint32_t sprites_missing;
   FILE *out = fopen("play_result.txt", "w");
   if (out) {
-    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu dropped %u audio_triggers %lu\n",
+    fprintf(out, "pictures %lu ticks %lu bobs_sum %lu missing_sprites %lu dropped %u flip_fails %u audio_triggers %lu\n",
             (unsigned long)pictures, (unsigned long)tick, (unsigned long)bobs_sum,
-            (unsigned long)sprites_missing, (unsigned)scene_dropped, (unsigned long)audio_triggers);
+            (unsigned long)sprites_missing, (unsigned)scene_dropped, (unsigned)scene_flip_fails,
+            (unsigned long)audio_triggers);
     fprintf(out, "took2 %lu took3 %lu took4 %lu took5 %lu vbl_frames %lu\n",
             (unsigned long)took[0], (unsigned long)took[1], (unsigned long)took[2], (unsigned long)took[3],
             (unsigned long)vbl_sum);

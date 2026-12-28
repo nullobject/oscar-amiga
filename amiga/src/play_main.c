@@ -37,7 +37,9 @@
 #include <hardware/custom.h>
 #include <hardware/dmabits.h>
 #include <hardware/intbits.h>
+#if !defined(WHDLOAD)
 #include <stdio.h>
+#endif
 
 #include "audio.h"
 #include "blit.h"
@@ -48,6 +50,9 @@
 #include "scene.h"
 #include "sprites.h"
 #include "stage.h"
+#if defined(WHDLOAD)
+#include "whd.h"
+#endif
 
 extern volatile struct Custom custom;
 extern struct GfxBase *GfxBase;
@@ -128,6 +133,9 @@ static void poll_keyboard(void) {
     key_state[code] = up ? 0 : 1;
     if (!up) {
       if (code == 0x45) want_quit = 1;                                           /* Esc */
+#if defined(WHDLOAD)
+      if (whd_env && whd_env->quit_key && code == whd_env->quit_key) want_quit = 1;
+#endif
       if (code == 0x13 || code == 0x01) want_restart = 1;                        /* R / 1 */
       if (code == 0x37) want_mute = 1;                                           /* M */
       if (code == 0x17) want_invincible = 1;                                     /* I */
@@ -283,6 +291,12 @@ static uint8_t pending_attract_next;
 
 static void shutdown_display(struct View *old_view, uint16_t old_dma) {
   audio_cleanup();
+#if defined(WHDLOAD)
+  custom.dmacon = 0x7FFF;
+  custom.intena = 0x7FFF;
+  custom.intreq = 0x7FFF;
+  blit_wait();
+#else
   custom.dmacon = DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
   custom.dmacon = DMAF_SETCLR | old_dma;
   WaitBlit();
@@ -292,6 +306,7 @@ static void shutdown_display(struct View *old_view, uint16_t old_dma) {
   WaitTOF();
   custom.cop1lc = (uint32_t)GfxBase->copinit;
   RethinkDisplay();
+#endif
 }
 
 static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
@@ -753,8 +768,17 @@ static bool enter_title_or_attract(bool first_boot, struct StageChip *schip, uin
 #endif
 
 int main(void) {
+#if defined(WHDLOAD)
+  struct View *old_view = NULL;
+  if (whd_env && whd_env->custom1) invincible_on = 1;
+#else
   struct View *old_view = GfxBase->ActiView;
+#endif
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
+#if defined(WHDLOAD)
+  /* Wait for mouse button release if launched via Workbench icon double-click */
+  while (!(*ciaa_pra & 0x40)) continue;
+#endif
 
   uint32_t chip_before = AvailMem(MEMF_CHIP);
   bool ok = scene_init() && scene_init_flip_cache();
@@ -769,7 +793,9 @@ int main(void) {
     hud_cleanup();
 #endif
     scene_cleanup();
+#if !defined(WHDLOAD)
     puts("Not enough chip RAM for display buffers.");
+#endif
     return 1;
   }
 
@@ -807,7 +833,16 @@ int main(void) {
   scene_cleanup();
   return 0;
 #elif (!defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(START_STAGE) && !defined(FREEZE) && !defined(SHOW_INTRO)) || defined(SHOW_TITLE) || defined(SHOW_HISCORES)
+#if defined(WHDLOAD)
+  if (whd_env && whd_env->custom2 >= 1 && whd_env->custom2 <= 8) {
+    start_stage = (uint8_t)whd_env->custom2;
+    ok = load_live_stage(start_stage, 0, false, &schip, &flipped);
+  } else {
+    ok = enter_title_or_attract(true, &schip, &flipped);
+  }
+#else
   ok = enter_title_or_attract(true, &schip, &flipped);
+#endif
   if (!ok && (want_quit || !(*ciaa_pra & 0x40))) {
     shutdown_display(old_view, old_dma);
     stage_unload(&stage);
@@ -830,6 +865,7 @@ int main(void) {
     hud_cleanup();
 #endif
     scene_cleanup();
+#if !defined(WHDLOAD)
     if (stage_bad_version) {
       printf("Pack version mismatch for live%u.pak: found v%u, expected v%u (repack with 'make clean && make').\n",
              (unsigned)start_stage, (unsigned)stage_bad_version, (unsigned)stage_want_version);
@@ -849,6 +885,7 @@ int main(void) {
       }
       fclose(err);
     }
+#endif
     return 1;
   }
 
@@ -1226,6 +1263,7 @@ int main(void) {
 #endif
   scene_cleanup();
 
+#if !defined(WHDLOAD)
   extern uint32_t sprites_missing;
   FILE *out = fopen("play_result.txt", "w");
   if (out) {
@@ -1278,5 +1316,6 @@ int main(void) {
     printf("Pack version mismatch: found v%u, expected v%u (repack with 'make clean && make').\n",
            (unsigned)stage_bad_version, (unsigned)stage_want_version);
   }
+#endif
   return 0;
 }

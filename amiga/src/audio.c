@@ -56,11 +56,15 @@ static inline void audio_unlock(void) {
 
 void audio_vbl_install(void) {
   if (vbl_installed) return;
+#if defined(WHDLOAD)
+  lvl3_vec = (volatile uint32_t *)0x6CUL;
+#else
   uint32_t vbr = 0;
   if (SysBase && (SysBase->AttnFlags & AFF_68010)) {
     vbr = Supervisor((void *)audio_get_vbr);
   }
   lvl3_vec = (volatile uint32_t *)(vbr + 0x6CUL);
+#endif
   saved_intena = custom.intenar;
   custom.intena = 0x7FFF;
   saved_lvl3 = *lvl3_vec;

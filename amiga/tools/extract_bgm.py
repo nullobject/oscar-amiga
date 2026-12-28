@@ -354,18 +354,25 @@ def compile_voice(rom, start_pc, oct_add, is_bass, patch_map):
     return bytes(out), False
 
 
-def fmt_dc_b(data):
+def fmt_dc_b(data, gas=False):
     lines = []
-    for i in range(0, len(data), 16):
-        chunk = ','.join(f'${b:02x}' for b in data[i:i + 16])
-        lines.append(f'        dc.b    {chunk}')
+    if gas:
+        for i in range(0, len(data), 16):
+            chunk = ','.join(f'0x{b:02x}' for b in data[i:i + 16])
+            lines.append(f'        .byte   {chunk}')
+    else:
+        for i in range(0, len(data), 16):
+            chunk = ','.join(f'${b:02x}' for b in data[i:i + 16])
+            lines.append(f'        dc.b    {chunk}')
     return lines
 
 
 def main():
-    if len(sys.argv) != 4:
-        sys.exit('usage: extract_bgm.py <ed12_path> <out_header> <out_waves_s>')
-    ed12_path, out_h, out_s = sys.argv[1], sys.argv[2], sys.argv[3]
+    args = [a for a in sys.argv[1:] if a != '--gas']
+    gas = '--gas' in sys.argv[1:]
+    if len(args) != 3:
+        sys.exit('usage: extract_bgm.py [--gas] <ed12_path> <out_header> <out_waves_s>')
+    ed12_path, out_h, out_s = args[0], args[1], args[2]
     rom = open(ed12_path, 'rb').read()
     assert len(rom) == 32768, f'expected 32KB ed12 ROM, got {len(rom)}'
 
@@ -415,24 +422,36 @@ def main():
             f'mTL={info["mtl_db"]:4.1f}->{info["sus_db"]:4.1f}dB atk={info["atk_pics"]}p susV={info["sus_vol"]}{same}'
         )
 
-    # Emit assembly Chip RAM wavetable hunk (merged into section sfx,data_c at link time)
+    # Emit assembly Chip RAM wavetable hunk (section sfx,data_c for vasm; .datachip for GAS)
     os.makedirs(os.path.dirname(out_s) or '.', exist_ok=True)
-    s_lines = [
-        '; Auto-generated from roms/ed12 by amiga/tools/extract_bgm.py -- do not commit.',
-        '; Authentic YM3526 (OPL) 2-stage Attack/Sustain single-cycle BGM wavetables in Chip RAM.',
-        '        xdef    _bgm_wave_data',
-        '',
-        '        section sfx,data_c',
-        '        even',
-        '_bgm_wave_data:',
-    ]
+    if gas:
+        s_lines = [
+            '/* Auto-generated from roms/ed12 by amiga/tools/extract_bgm.py -- do not commit. */',
+            '        .globl  _bgm_wave_data',
+            '',
+            '        .section .datachip',
+            '        .align  2',
+            '_bgm_wave_data:',
+        ]
+    else:
+        s_lines = [
+            '; Auto-generated from roms/ed12 by amiga/tools/extract_bgm.py -- do not commit.',
+            '; Authentic YM3526 (OPL) 2-stage Attack/Sustain single-cycle BGM wavetables in Chip RAM.',
+            '        xdef    _bgm_wave_data',
+            '',
+            '        section sfx,data_c',
+            '        even',
+            '_bgm_wave_data:',
+        ]
     for info in patch_entries:
         n = info['n_samples']
-        s_lines.append(f'; Patch {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} ATK ({n}B)')
-        s_lines.extend(fmt_dc_b(wave_blob[info['atk_ofs']:info['atk_ofs'] + n]))
+        cmt = '/*' if gas else ';'
+        end = ' */' if gas else ''
+        s_lines.append(f'{cmt} Patch {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} ATK ({n}B){end}')
+        s_lines.extend(fmt_dc_b(wave_blob[info['atk_ofs']:info['atk_ofs'] + n], gas=gas))
         if info['sus_ofs'] != info['atk_ofs']:
-            s_lines.append(f'; Patch {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} SUS ({n}B)')
-            s_lines.extend(fmt_dc_b(wave_blob[info['sus_ofs']:info['sus_ofs'] + n]))
+            s_lines.append(f'{cmt} Patch {info["pid"]:2d}: OPL 0x{info["pptr"]:04X} SUS ({n}B){end}')
+            s_lines.extend(fmt_dc_b(wave_blob[info['sus_ofs']:info['sus_ofs'] + n], gas=gas))
     with open(out_s, 'w') as f:
         f.write('\n'.join(s_lines) + '\n')
 

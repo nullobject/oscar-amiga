@@ -44,6 +44,14 @@
 extern volatile struct Custom custom;
 extern struct GfxBase *GfxBase;
 
+#if defined(__libnix__)
+/* Keep libnix malloc/stdio buffers small on a 1 MB Chip-only A500. */
+static unsigned long oscar_mstep = 512;
+static unsigned long oscar_bufsize = 256;
+unsigned long *__MEMORY_STEP = &oscar_mstep;
+unsigned long *__BUFSIZE = &oscar_bufsize;
+#endif
+
 // The replay: these recordings, in this order.
 #define RECORDINGS "stage1.rec", "stage7.rec"
 // -DLOOPS=n: play it n times, then exit. -DBENCH is once.

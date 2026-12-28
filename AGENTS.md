@@ -9,7 +9,7 @@ Guidance for AI coding agents working in `oscar-amiga` — a reverse-engineering
 2. **Target hardware is a strict 1 MB Chip-only Amiga 500 (Kickstart 1.3, PAL 50 Hz).**
    Always test and size against `--chip_memory=1024 --slow_memory=0` (0 Fast/Slow RAM). Everything runs at **25 fps** double-buffered: 2 video frames (**626 raster lines** total budget) for two 50 Hz arcade logic ticks plus full OCS blitter rendering and split-screen Copper HUD.
 3. **Preserve dual-compiler builds (GCC 16.2 default + `vbcc` fallback).**
-   C sources compile with `m68k-amigaos-gcc` (GCC 16.2) by default and link via `vc +kick13` against vbcc's startup/C library. Changes to `amiga/src/*.c` and `*.h` must also build cleanly with `make GCC=`.
+   C sources compile and link with the full AmigaPorts `m68k-amigaos-gcc` 16.2 SDK (`-mcrt=nix13` for AmigaDOS / ADF, `-nostdlib -lgcc` for WHDLoad) by default, with no `vbcc` or external `NDK_INC` required. Changes to `amiga/src/*.c` and `*.h` must also build cleanly with `make GCC=` (`vbcc` fallback).
 
 ## Repository Layout
 
@@ -22,7 +22,7 @@ Guidance for AI coding agents working in `oscar-amiga` — a reverse-engineering
 - `amiga/Makefile` — build system for `oscar-play`, floppy images, WHDLoad `.lha`, replay harness, and benchmarks
 - `amiga/src/` — C and Motorola 68000 assembly (`vasmm68k_mot`) for:
   - **Playable 8-stage port (`oscar-play` / `oscar-whd`)**: `play_main.c`, `game_rt.s`, `sprites_asm.s`, `overlay.c`, `audio.c`, `lzss_asm.s`, plus WHDLoad slave/runtime (`whd_slave.s`, `whd_crt0.s`, `whd_rt.c`, `whd.h`) and shared engine files
-  - **Shared OCS engine**: `scene.c`, `stage.c`, `blit.c`, `copper.c`, `hud.c`, `bobs.s`, `hudcell.s`, `assets.s`, `gcc_rt.s`, `common.h`, `compiler.h`
+  - **Shared OCS engine**: `scene.c`, `stage.c`, `blit.c`, `copper.c`, `hud.c`, `bobs.s`, `hudcell.s`, `assets.s`, `assets_gas.s`, `common.h`, `compiler.h`
   - **2-stage replay & verification harnesses**: `main.c`, `recording.c`, `verify_main.c`
 - `amiga/tools/` — asset converters (`convert_stage.py`, `build_stage_sprites.py`, `enemy_spec.py`, `pack_stage.py`, `convert_title.py`, `convert_ending.py`, `hudconv.py`, `extract_bgm.py`, `render_sfx.py`), WHDLoad packager (`make_whdload.py`), sprite/budget verifier (`verify_live_sprites.py`), and FS-UAE test/benchmark scripts (`bench_play.sh`, `bench.sh`, `screenshot.sh`, `compare*.py`)
 
@@ -72,7 +72,7 @@ Pass via `make DEFS="..."` (the Makefile tracks `GCC`, `DEFS`, and `COLOURS` in 
 - Use `REG("d0", uint16_t x)` from `amiga/src/compiler.h` for register-argument C↔assembly declarations (GCC expects `__asm` after the parameter; vbcc expects `__reg` before).
 - Use `COMPILER_BARRIER()` around hardware register writes / interrupt toggles so GCC does not reorder ordinary memory accesses past them.
 - **Do not change GCC optimization from `-O2` to `-O3`**: `-O3` increases code size by ~28 KB and causes Stage 1 to run out of 1 MB Chip RAM.
-- GCC builds do **not** link `libgcc`; `amiga/src/gcc_rt.s` provides only `@__mulsi3`, `@__udivmodsi4`, and `@__divmodsi4`. Avoid C expressions that emit other missing libgcc helpers (e.g. 64-bit arithmetic or soft-float).
+- **Chip RAM hunks & `libnix` tunables**: `m68k-amigaos-ld` requires GNU `as` `.section .datachip`/`.bsschip` (`assets_gas.s`, `--gas` in `extract_bgm.py`/`render_sfx.py`) to set `MEMF_CHIP` (`0x40000000`) on hunks, whereas `vbcc`/`vlink` uses `vasmm68k_mot`'s `data_c`/`bss_c`. Keep `__MEMORY_STEP` and `__BUFSIZE` small under `#ifdef __libnix__` in `play_main.c`/`main.c` so `libnix` doesn't reserve 16 KB+ of Chip RAM at startup.
 - `vbcc` does not reliably inline `static inline` functions; keep hot timing/hardware helpers (such as `READ_BEAM_LINE_SAFE`) as macros.
 - Keep `vasmm68k_mot` assembly completely free of assembler warnings.
 

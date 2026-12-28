@@ -33,9 +33,12 @@ cd amiga && make run
 
 # Or build and boot the 2-disk OFS floppy set (oscar-disk1.adf + oscar-disk2.adf)
 make run-adf
+
+# Or build the native WHDLoad v17 package (build/oscar-whdload.lha, no Kickstart ROM required)
+make whdload
 ```
 
-`all` (default), `run`, `adf`, `run-adf`, and `bench` automatically build (and
+`all` (default), `run`, `adf`, `run-adf`, `whdload`, and `bench` automatically build (and
 rebuild when tools or `COLOURS` change) all required assets, sprite packs, and
 binaries — use `make -j` to build the 8 stages in parallel, `make help` to list
 all targets, and `make clean` to wipe `amiga/build/` completely.
@@ -132,6 +135,12 @@ make MAKEINFO=true install-gcc
     `src/copper.c` — 5-bitplane scrolling playfield (292K Chip RAM), 68000
     assembly blitter bob engine, and copper-split top + bottom arcade HUD
     strips (16px top + 220px playfield + 16px bottom inside standard 256-line PAL)
+  - `src/whd_slave.s`, `src/whd_crt0.s`, `src/whd_rt.c`, `src/whd.h`,
+    `tools/make_whdload.py` — native WHDLoad v17 slave (`PsychoNicsOscar.slave`,
+    single-hunk PC-relative, no Kickstart ROM required), bare-metal Chip/Fast
+    memory & `resload` file-I/O shim (`oscar-whd`), Workbench `.info` icons,
+    and Level-1 `.lha` packager (`oscar-whdload.lha`) with `PRELOAD`, `PAL`,
+    `QuitKey` (default `F10`), and splash options (`Invincibility`, `Start Stage`)
   - `src/main.c`, `src/recording.c` — original 2-stage replay demo (`oscar`)
   - `tools/convert_stage.py`, `tools/build_stage_sprites.py`,
     `tools/convert_title.py`, `tools/convert_ending.py`,

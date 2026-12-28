@@ -36,12 +36,14 @@ OPT_hud = -O2 -size
 OPT_blit = -O2
 OPT_copper = -O2 -size
 OPT_live = -O2 -size
+WHD_LIBS = -L$(VBCC)/targets/m68k-kick13/lib -lvc
 else
 CC68K = $(GCC)
 # Not -O3: the program gets 28K bigger, and stage 1 no longer fits in 1MB.
 CFLAGS = -m68000 -std=gnu11 -O2 -fomit-frame-pointer -fno-strict-aliasing -Wno-endif-labels -ffreestanding -fno-builtin \
          -fno-tree-loop-distribute-patterns -idirafter $(VBCC)/targets/m68k-kick13/include
 GCC_RT = build/gcc_rt.o
+WHD_LIBS =
 endif
 COMPILE = $(CC68K) $(CFLAGS)
 INCLUDES = -I$(NDK_INC) -Isrc -Ibuild
@@ -201,6 +203,41 @@ adf: all
 run-adf: adf
 	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(PLAY_ADF1) --floppy_drive_1=$(PLAY_ADF2) --floppy_drive_speed=100 --automatic_input_grab=0 $(PLAY_FSUAE_ARGS)
 
+# ---- Native WHDLoad v17 package (no Kickstart ROM required) ----
+WHD_SLAVE = build/PsychoNicsOscar.slave
+WHD_EXE = build/oscar-whd
+WHD_LHA = build/oscar-whdload.lha
+WHD_OBJ = build/whd_crt0.o build/whd_rt.o build/whd_play_main.o build/live_stage.o build/lzss_asm.o build/sprites_asm.o \
+          build/whd_audio.o build/sfx_data.o build/bgm_waves.o build/overlay.o \
+          build/scene.o build/blit.o build/copper.o build/hud.o \
+          build/bobs.o build/hudcell.o build/assets.o \
+          build/trans/game_rt.o build/trans/game_main.o build/trans/game_sub.o $(GCC_RT)
+
+build/whd_crt0.o: src/whd_crt0.s
+	@mkdir -p build
+	vasmm68k_mot -quiet -nosym -Fhunk -o $@ $<
+
+build/whd_rt.o: src/whd_rt.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
+	$(COMPILE) $(OPT_live) -DLIVE_GAME -DWHDLOAD $(DEFS) -c $(INCLUDES) -o $@ $<
+
+build/whd_play_main.o: src/play_main.c $(wildcard src/*.h) build/config.h build/hudfont.h build/defs.stamp
+	$(COMPILE) $(OPT_live) -DLIVE_GAME -DWHDLOAD $(DEFS) -c $(INCLUDES) -o $@ $<
+
+build/whd_audio.o: src/audio.c $(wildcard src/*.h) build/config.h build/hudfont.h build/bgm_data.h build/sfx_data.h build/defs.stamp
+	$(COMPILE) $(OPT_live) -DLIVE_GAME -DWHDLOAD $(DEFS) -c $(INCLUDES) -o $@ $<
+
+$(WHD_SLAVE): src/whd_slave.s
+	@mkdir -p build
+	vasmm68k_mot -quiet -nosym -Fhunkexe -o $@ $<
+
+$(WHD_EXE): $(WHD_OBJ)
+	$(VBCC)/bin/vlink -bamigahunk -s -o $@ $^ $(WHD_LIBS)
+
+$(WHD_LHA): $(WHD_SLAVE) $(WHD_EXE) build/title.pak build/ending.pak $(LIVE_PACKS) build/live-verify.stamp tools/make_whdload.py
+	$(PY) tools/make_whdload.py build $@
+
+whdload: $(WHD_LHA)
+
 bench: all
 	./tools/bench_play.sh
 
@@ -243,10 +280,11 @@ help:
 	@echo "  run          Build and boot oscar-play in fs-uae (HD)"
 	@echo "  adf          Build 2-disk bootable OFS floppy set (oscar-disk1.adf + oscar-disk2.adf)"
 	@echo "  run-adf      Build and boot the 2-disk floppy set in fs-uae"
+	@echo "  whdload      Build native WHDLoad v17 package (build/oscar-whdload.lha)"
 	@echo "  bench        Run full oscar-play performance & FPS regression gates (BENCH_FAST=1 skips wall-clock)"
 	@echo "  replay       Build 2-stage replay harness (oscar + stage1/7 packs & refs) for visual regression"
 	@echo "  bench-replay Run renderer-only raster-line benchmark on the 2-stage replay"
 	@echo "  clean        Remove build/"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run adf run-adf bench replay bench-replay clean help
+.PHONY: all run adf run-adf whdload bench replay bench-replay clean help

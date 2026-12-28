@@ -19,12 +19,12 @@ Guidance for AI coding agents working in `oscar-amiga` — a reverse-engineering
   - `trans6809.py` — static MC6809→MC68000 transcoder for `du10` (main) and `du11` (sub)
   - `run1.py`, `run2.py`, `run3.py`, `stages.py`, `maps.py`, `spawnlist.py`, `enemytypes.py`, `enemysheet.py` — trace/data generators
 - `disasm/` — `oscar.sym` (labels/comments only, no ROM code) and machine architecture notes in `disasm/README.md`
-- `amiga/Makefile` — build system for `oscar-play`, floppy images, replay harness, and benchmarks
+- `amiga/Makefile` — build system for `oscar-play`, floppy images, WHDLoad `.lha`, replay harness, and benchmarks
 - `amiga/src/` — C and Motorola 68000 assembly (`vasmm68k_mot`) for:
-  - **Playable 8-stage port (`oscar-play`)**: `play_main.c`, `game_rt.s`, `sprites_asm.s`, `overlay.c`, `audio.c`, `lzss_asm.s`, plus shared engine files
+  - **Playable 8-stage port (`oscar-play` / `oscar-whd`)**: `play_main.c`, `game_rt.s`, `sprites_asm.s`, `overlay.c`, `audio.c`, `lzss_asm.s`, plus WHDLoad slave/runtime (`whd_slave.s`, `whd_crt0.s`, `whd_rt.c`, `whd.h`) and shared engine files
   - **Shared OCS engine**: `scene.c`, `stage.c`, `blit.c`, `copper.c`, `hud.c`, `bobs.s`, `hudcell.s`, `assets.s`, `gcc_rt.s`, `common.h`, `compiler.h`
   - **2-stage replay & verification harnesses**: `main.c`, `recording.c`, `verify_main.c`
-- `amiga/tools/` — asset converters (`convert_stage.py`, `build_stage_sprites.py`, `enemy_spec.py`, `pack_stage.py`, `convert_title.py`, `convert_ending.py`, `hudconv.py`, `extract_bgm.py`, `render_sfx.py`), sprite/budget verifier (`verify_live_sprites.py`), and FS-UAE test/benchmark scripts (`bench_play.sh`, `bench.sh`, `screenshot.sh`, `compare*.py`)
+- `amiga/tools/` — asset converters (`convert_stage.py`, `build_stage_sprites.py`, `enemy_spec.py`, `pack_stage.py`, `convert_title.py`, `convert_ending.py`, `hudconv.py`, `extract_bgm.py`, `render_sfx.py`), WHDLoad packager (`make_whdload.py`), sprite/budget verifier (`verify_live_sprites.py`), and FS-UAE test/benchmark scripts (`bench_play.sh`, `bench.sh`, `screenshot.sh`, `compare*.py`)
 
 ## Build & Run Commands
 
@@ -48,6 +48,7 @@ make -j                 # Build oscar-play, title/ending/live1..8.pak, and run v
 make run                # Build and boot oscar-play in FS-UAE from hard drive (build/)
 make adf                # Build 2-disk bootable OFS floppies (build/oscar-disk1.adf, build/oscar-disk2.adf)
 make run-adf            # Build and boot the 2-disk floppy set in FS-UAE at 100% drive speed
+make whdload            # Build native WHDLoad v17 package (build/oscar-whdload.lha)
 make bench              # Full performance, 8-stage Chip RAM, and wall-clock 25 fps regression gate
 BENCH_FAST=1 make bench # Same as make bench, skipping the real-time wall-clock step
 make replay             # Build 2-stage replay harness (build/oscar) + reference frames

@@ -10,8 +10,10 @@
 #define TITLE_SKY_WORDS 12
 #define TITLE_SKY_REG_A 0x19c /* COLOR14 */
 #define TITLE_SKY_REG_B 0x19e /* COLOR15 */
-static __chip uint16_t list[COP_WORDS];
-static __chip uint16_t title_sky_list[TITLE_SKY_WORDS];
+extern uint16_t copper_list_mem[COP_WORDS];
+extern uint16_t copper_sky_mem[TITLE_SKY_WORDS];
+#define list copper_list_mem
+#define title_sky_list copper_sky_mem
 uint16_t *cop_playfield, *cop_hud, *cop_hud_bot;
 static uint16_t *cop_pf_end;
 bool copper_title_mode;

@@ -80,47 +80,18 @@ jobs:
       - name: Fetch and unpack arcade ROMs
         env:
           OSCAR_ROMS_URL: ${{ secrets.OSCAR_ROMS_URL }}
-          OSCAR_ROMS_AUTH_HEADER: ${{ secrets.OSCAR_ROMS_AUTH_HEADER }}
-          OSCAR_ROMS_PASSPHRASE: ${{ secrets.OSCAR_ROMS_PASSPHRASE }}
         run: |
           if [ -z "$OSCAR_ROMS_URL" ]; then
-            echo "::error::Secret OSCAR_ROMS_URL is not set. Point it to a private .zip, .tar.gz, .tar.xz (or openssl-encrypted archive) of the MAME oscar ROMs."
+            echo "::error::Secret OSCAR_ROMS_URL is not set."
             exit 1
           fi
 
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
 
-          CURL_ARGS=(-fsSL -o "$TMP_DIR/roms.raw")
-          if [ -n "$OSCAR_ROMS_AUTH_HEADER" ]; then
-            CURL_ARGS+=(-H "$OSCAR_ROMS_AUTH_HEADER")
-          fi
-          curl "${CURL_ARGS[@]}" "$OSCAR_ROMS_URL"
-
-          ARCHIVE="$TMP_DIR/roms.raw"
-          if [ -n "$OSCAR_ROMS_PASSPHRASE" ]; then
-            openssl enc -d -aes-256-cbc -pbkdf2 \
-              -pass env:OSCAR_ROMS_PASSPHRASE \
-              -in "$TMP_DIR/roms.raw" -out "$TMP_DIR/roms.dec"
-            ARCHIVE="$TMP_DIR/roms.dec"
-          fi
-
+          curl -fsSL -o "$TMP_DIR/roms.zip" "$OSCAR_ROMS_URL"
           mkdir -p "$TMP_DIR/extract" roms
-          MAGIC="$(od -An -tx1 -N4 "$ARCHIVE" | tr -d ' \n')"
-          case "$MAGIC" in
-            504b0304*)
-              unzip -q "$ARCHIVE" -d "$TMP_DIR/extract"
-              ;;
-            1f8b*)
-              tar -xzf "$ARCHIVE" -C "$TMP_DIR/extract"
-              ;;
-            fd377a58*)
-              tar -xJf "$ARCHIVE" -C "$TMP_DIR/extract"
-              ;;
-            *)
-              tar -xf "$ARCHIVE" -C "$TMP_DIR/extract"
-              ;;
-          esac
+          unzip -q "$TMP_DIR/roms.zip" -d "$TMP_DIR/extract"
 
           REQUIRED="du10 du11 ed00 ed01 ed02 ed03 ed04 ed05 ed06 ed07 ed08 ed09 ed12"
           for f in $REQUIRED; do

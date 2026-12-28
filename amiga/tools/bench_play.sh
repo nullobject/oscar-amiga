@@ -80,6 +80,7 @@ def grab(pat, required=True):
 
 pics, ticks, bobs, missing = grab(r"pictures (\d+) ticks (\d+) bobs_sum (\d+).*?missing_sprites (\d+)")
 dropped = grab(r"dropped (\d+)", required=False)
+flip_fails = grab(r"flip_fails (\d+)", required=False)
 t2, t3, t4, t5, vbl = grab(r"took2 (\d+) took3 (\d+) took4 (\d+) took5 (\d+) vbl_frames (\d+)")
 
 errs = []
@@ -89,6 +90,8 @@ if missing != 0:
     errs.append(f"missing_sprites={missing}")
 if dropped and dropped[0] != 0:
     errs.append(f"dropped={dropped[0]}")
+if flip_fails and flip_fails[0] != 0:
+    errs.append(f"flip_fails={flip_fails[0]}")
 if t4 != 0 or t5 != 0:
     errs.append(f"severe drops: took4={t4} took5={t5}")
 expected_vbl = 2 * t2 + 3 * t3 + 4 * t4 + 5 * t5

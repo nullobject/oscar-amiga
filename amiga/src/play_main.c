@@ -38,6 +38,10 @@
 #include <hardware/dmabits.h>
 #include <hardware/intbits.h>
 #if !defined(WHDLOAD)
+#include <clib/alib_protos.h>
+#include <clib/dos_protos.h>
+#include <devices/trackdisk.h>
+#include <libraries/dosextens.h>
 #include <stdio.h>
 #endif
 
@@ -356,6 +360,76 @@ static void step_game_tick(uint32_t tick, uint8_t skip_dma) {
   }
 }
 
+static void disk_done(void) {
+  disk_end();
+  custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
+  /* Kickstart's keyboard ISR consumes break codes while OS interrupts are enabled */
+  for (uint8_t i = 0; i < 128; i++) key_state[i] = 0;
+}
+
+#if !defined(WHDLOAD) && !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+/* Send an ACTION_INHIBIT packet (DOSTRUE / DOSFALSE) to a DOS filesystem handler. */
+static bool inhibit_handler(struct MsgPort *handler, LONG flag) {
+  struct MsgPort *reply = CreatePort(NULL, 0);
+  struct StandardPacket *sp = (struct StandardPacket *)AllocMem(
+      sizeof(struct StandardPacket), MEMF_PUBLIC | MEMF_CLEAR);
+  bool ok = false;
+  if (reply && sp) {
+    sp->sp_Msg.mn_Node.ln_Name = (char *)&sp->sp_Pkt;
+    sp->sp_Msg.mn_ReplyPort = reply;
+    sp->sp_Pkt.dp_Link = &sp->sp_Msg;
+    sp->sp_Pkt.dp_Port = reply;
+    sp->sp_Pkt.dp_Type = ACTION_INHIBIT;
+    sp->sp_Pkt.dp_Arg1 = flag;
+    PutMsg(handler, &sp->sp_Msg);
+    WaitPort(reply);
+    GetMsg(reply);
+    ok = (sp->sp_Pkt.dp_Res1 != 0);
+  }
+  if (sp) FreeMem(sp, sizeof(struct StandardPacket));
+  if (reply) DeletePort(reply);
+  return ok;
+}
+
+/* Force Kickstart's floppy filesystem handlers (DF0:, and DF1: if present) to
+ * drop stale track/directory caches and immediately remount the inserted disk.
+ * Works identically across Kickstart 1.3 (A500), 2.05 (A600), and 3.1 even when
+ * the floppy was swapped while OS interrupts were disabled. */
+static void remount_floppies(void) {
+  static const char *const devs[2] = { "DF0:", "DF1:" };
+  struct Process *pr = (struct Process *)FindTask(NULL);
+  APTR old_win = pr ? pr->pr_WindowPtr : NULL;
+
+  for (uint32_t unit = 0; unit < 2; unit++) {
+    if (pr) pr->pr_WindowPtr = (APTR)-1;
+    struct MsgPort *handler = DeviceProc((STRPTR)devs[unit]);
+    if (pr) pr->pr_WindowPtr = old_win;
+    if (!handler) continue;
+
+    if (!inhibit_handler(handler, DOSTRUE)) continue;
+
+    struct MsgPort *mp = CreatePort(NULL, 0);
+    if (mp) {
+      struct IOExtTD *io = (struct IOExtTD *)CreateExtIO(mp, sizeof(struct IOExtTD));
+      if (io) {
+        if (OpenDevice((STRPTR)TD_NAME, unit, (struct IORequest *)io, 0) == 0) {
+          io->iotd_Req.io_Command = CMD_CLEAR;
+          DoIO((struct IORequest *)io);
+          io->iotd_Req.io_Command = TD_MOTOR;
+          io->iotd_Req.io_Length = 0;
+          DoIO((struct IORequest *)io);
+          CloseDevice((struct IORequest *)io);
+        }
+        DeleteExtIO((struct IORequest *)io);
+      }
+      DeletePort(mp);
+    }
+
+    inhibit_handler(handler, DOSFALSE);
+  }
+}
+#endif
+
 static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attract,
                             struct StageChip *schip, uint32_t *flipped_out) {
   audio_stop();
@@ -365,14 +439,28 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
                        stage.number == stage_num && stage.spr_lut && stage.rom_bank);
   bool ok = reuse_loaded;
   if (!reuse_loaded) {
+    bool after_swap = false;
     for (;;) {
       disk_begin();
       copper_set_title_mode(false);
+#if !defined(WHDLOAD) && !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+      if (after_swap) remount_floppies();
+#endif
       ok = stage_change(&stage, stage_num, schip);
-      disk_end();
-      custom.potgo = 0xFF00; /* restore Button 2 pull-up after Kickstart disk I/O */
+#if !defined(WHDLOAD) && !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+      /* Give the filesystem handler a short window to finish validating the
+       * newly remounted disk (or catch a disk inserted right as Fire was pressed). */
+      for (uint8_t tries = 0;
+           after_swap && !ok && stage_not_found && tries < 25 &&
+           (*(volatile uint8_t *)0xbfe001 & 0x40);
+           tries++) {
+        Delay(10); /* 200 ms @ 50 Hz PAL */
+        ok = stage_change(&stage, stage_num, schip);
+      }
+#endif
+      disk_done();
       if (ok) break;
-#if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
+#if !defined(WHDLOAD) && !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE)
       /* Never pop up a disk-swap prompt during attract mode; just skip unavailable disk stages! */
       if (!is_attract && stage_not_found && !want_quit) {
         overlay_draw_insert_disk((uint8_t)(stage_num <= 4 ? 1 : 2));
@@ -381,6 +469,11 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
         audio_play(0x0E);
         show_overlay_wait(0, true, WAIT_PLAIN);
         if (want_quit || !(*(volatile uint8_t *)0xbfe001 & 0x40)) return false;
+        if (want_stage >= 1 && want_stage <= 8) {
+          stage_num = want_stage;
+          want_stage = 0;
+        }
+        after_swap = true;
         continue;
       }
 #endif
@@ -521,8 +614,7 @@ static bool run_ending_sequence(void) {
   struct EndingData ed;
   disk_begin();
   bool has_end = overlay_ending_load(&ed);
-  disk_end();
-  custom.potgo = 0xFF00;
+  disk_done();
 
 #if defined(SHOW_CREDITS)
   if (has_end) {
@@ -681,8 +773,7 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
   copper_set_title_mode(true);
   bool has_art = overlay_load_title();
   if (!has_art) copper_set_title_mode(false);
-  disk_end();
-  custom.potgo = 0xFF00;
+  disk_done();
 
 #if !defined(NOHUD)
   hud_clear();

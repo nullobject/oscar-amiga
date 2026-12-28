@@ -104,10 +104,11 @@ jobs:
           done
           echo "Verified all 13 ROM files in roms/"
 
-      - name: Generate boot state, stage palettes, and coverage trace
+      - name: Generate boot state, play0 state, stage palettes, and coverage trace
         run: |
           mkdir -p out/frames out/stages
           python3 -I tools/run1.py roms out/frames 600 60
+          python3 -I tools/run3.py roms out/frames/play0 out/frames/boot.state 900 900 coin=700 start=760 play=800 dsw1=BF
           python3 -I tools/stages.py
           python3 -I tools/covtrace.py roms out/cov.pkl - 600
 

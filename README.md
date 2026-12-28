@@ -24,10 +24,12 @@ With the unzipped MAME `oscar` ROM set in `roms/` and the AmigaPorts
 `fs-uae` installed:
 
 ```sh
-# 1. One-time stage palettes + coverage under out/ (from repo root)
+# 1. One-time boot/play states, stage palettes, and coverage under out/ (from repo root)
 mkdir -p out/frames out/stages
 python3 -I tools/run1.py roms out/frames 600 60
+python3 -I tools/run3.py roms out/frames/play0 out/frames/boot.state 900 900 coin=700 start=760 play=800 dsw1=BF
 python3 -I tools/stages.py
+python3 -I tools/covtrace.py roms out/cov.pkl - 600
 
 # 2. Build everything (stage packs, sprites, audio, transcoded logic) and play in FS-UAE
 cd amiga && make run

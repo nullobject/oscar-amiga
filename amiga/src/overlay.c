@@ -133,7 +133,7 @@ static BPTR open_pak_file(const char *const *paths) {
   APTR old_win = pr ? pr->pr_WindowPtr : NULL;
   if (pr) pr->pr_WindowPtr = (APTR)-1;
   BPTR file = 0;
-  for (uint8_t i = 0; i < 4 && !file; i++) file = Open((STRPTR)paths[i], MODE_OLDFILE);
+  for (uint8_t i = 0; paths[i] && !file; i++) file = Open((STRPTR)paths[i], MODE_OLDFILE);
   if (pr) pr->pr_WindowPtr = old_win;
   return file;
 }
@@ -143,8 +143,8 @@ bool overlay_load_title(void) {
 #if !defined(LIVE_GAME)
   return false;
 #else
-  static const char *const paths[4] = {
-    "title.pak", "df1:title.pak", "Oscar1:title.pak", "Oscar2:title.pak"
+  static const char *const paths[] = {
+    "title.pak", "df0:title.pak", "df1:title.pak", "Oscar1:title.pak", "Oscar2:title.pak", NULL
   };
   BPTR file = open_pak_file(paths);
   if (!file) return false;
@@ -410,8 +410,8 @@ bool overlay_ending_load(struct EndingData *ed) {
 #if !defined(LIVE_GAME)
   return false;
 #else
-  static const char *const paths[4] = {
-    "ending.pak", "df1:ending.pak", "Oscar2:ending.pak", "Oscar1:ending.pak"
+  static const char *const paths[] = {
+    "ending.pak", "df0:ending.pak", "df1:ending.pak", "Oscar2:ending.pak", "Oscar1:ending.pak", NULL
   };
   BPTR file = open_pak_file(paths);
   if (!file) return false;

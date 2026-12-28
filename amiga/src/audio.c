@@ -69,7 +69,7 @@ void audio_vbl_install(void) {
   custom.intena = 0x7FFF;
   saved_lvl3 = *lvl3_vec;
   *lvl3_vec = (uint32_t)audio_vbl_isr;
-  custom.intreq = 0x7FFF;
+  custom.intreq = INTF_VERTB;
   vbl_installed = 1;
   COMPILER_BARRIER();
   custom.intena = INTF_SETCLR | INTF_INTEN | INTF_VERTB;
@@ -80,7 +80,7 @@ void audio_vbl_remove(void) {
   custom.intena = 0x7FFF;
   COMPILER_BARRIER();
   *lvl3_vec = saved_lvl3;
-  custom.intreq = 0x7FFF;
+  custom.intreq = INTF_VERTB;
   vbl_installed = 0;
   custom.intena = (uint16_t)(INTF_SETCLR | INTF_INTEN | (saved_intena & 0x3FFF));
 }

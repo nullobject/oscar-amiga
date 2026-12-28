@@ -87,10 +87,12 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   if (number < 1 || number > 9) return false;
 #if defined(LIVE_GAME)
   static char name_cur[] = "live0.pak";
+  static char name_df0[] = "df0:live0.pak";
   static char name_df1[] = "df1:live0.pak";
   static char name_vol[] = "Oscar1:live0.pak";
   char d = (char)('0' + number);
   name_cur[4] = d;
+  name_df0[8] = d;
   name_df1[8] = d;
   name_vol[5] = (number <= 4) ? '1' : '2';
   name_vol[11] = d;
@@ -99,6 +101,7 @@ static bool stage_read(struct Stage *stage, uint16_t number) {
   APTR old_win = pr ? pr->pr_WindowPtr : NULL;
   if (pr) pr->pr_WindowPtr = (APTR)-1;
   BPTR file = Open((STRPTR)name_cur, MODE_OLDFILE);
+  if (!file) file = Open((STRPTR)name_df0, MODE_OLDFILE);
   if (!file) file = Open((STRPTR)name_df1, MODE_OLDFILE);
   if (!file) file = Open((STRPTR)name_vol, MODE_OLDFILE);
   if (pr) pr->pr_WindowPtr = old_win;

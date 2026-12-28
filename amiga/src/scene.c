@@ -192,10 +192,8 @@ static inline uint8_t *buf_addr(const struct Buf *b, int16_t line, int16_t col) 
 
 static inline const uint16_t *map_cell(int16_t row, int16_t col) { return stage->map + (int32_t)row * stage->w + col; }
 
-/* Blits world column @p col into the bob-free buffer. When @p active_ring is
- * true on a ring map, writes slots < (r0&15) directly into Copy 2 so the active
- * window [s0*16..s0*16+255] is immediately valid with zero mirror blit. */
-static void draw_column(int16_t col, int16_t r0, bool active_ring) {
+/* Blits world column @p col into the bob-free buffer (Copy 1 on ring maps). */
+static void draw_column(int16_t col, int16_t r0) {
   if ((uint16_t)col >= stage->w) return; // outside the map: never visible
   int16_t n = win_rows;
   if (r0 + n > (int16_t)stage->h) n = (int16_t)(stage->h - r0);
@@ -206,13 +204,12 @@ static void draw_column(int16_t col, int16_t r0, bool active_ring) {
   tiles_run(map_cell(r0, col), buf_addr(&clean, (int16_t)(slot * TILE_SIZE), col), stage->tile_bank, (uint16_t)first,
             map_row_bytes, TILE_STEP);
   if (n > first)
-    tiles_run(map_cell((int16_t)(r0 + first), col),
-              buf_addr(&clean, active_ring ? RING_LINES : 0, col), stage->tile_bank,
-              (uint16_t)(n - first), map_row_bytes, TILE_STEP);
+    tiles_run(map_cell((int16_t)(r0 + first), col), buf_addr(&clean, 0, col), stage->tile_bank, (uint16_t)(n - first),
+              map_row_bytes, TILE_STEP);
   clock_tick();
 }
 
-/* Mirrors one deferred ring column's off-window half within @p b (which is bob-free). */
+/* Mirrors one deferred ring column's off-window half within display buffer @p b (bob-free). */
 static void ring_flush_col(struct Buf *b) {
   int16_t col = b->col_pend;
   if (col < 0) return;
@@ -230,14 +227,12 @@ static void ring_flush_col(struct Buf *b) {
   clock_tick();
 }
 
-/* Mirrors one deferred ring row slot (0..14) into Copy 1 or Copy 2. */
+/* Mirrors one deferred ring row slot (0..14) from clean (always mirrored) into @p b. */
 static void ring_flush_slot(struct Buf *b, int16_t slot, bool to_copy2) {
   int16_t l1 = (int16_t)(slot * TILE_SIZE);
-  int16_t l2 = (int16_t)(l1 + RING_LINES);
+  int16_t dst_l = to_copy2 ? (int16_t)(l1 + RING_LINES) : l1;
   uint16_t bit = (uint16_t)(1U << slot);
-  int16_t src_l = (b == &clean) ? (to_copy2 ? l1 : l2) : ((clean.dirty1 & bit) ? l2 : l1);
-  int16_t dst_l = to_copy2 ? l2 : l1;
-  buf_copy(buf_addr(&clean, src_l, b->lo), buf_addr(b, dst_l, b->lo), BUF_WORDS, TILE_ROWS);
+  buf_copy(buf_addr(&clean, l1, b->lo), buf_addr(b, dst_l, b->lo), BUF_WORDS, TILE_ROWS);
   if (to_copy2) b->dirty2 &= (uint16_t)~bit;
   else b->dirty1 &= (uint16_t)~bit;
   clock_tick();
@@ -256,44 +251,33 @@ static void ring_flush_visible(struct Buf *b, int16_t r0) {
 }
 
 /* Flushes at most one deferred off-window item (column or row) on an idle frame. */
-static bool ring_flush_one_bg(struct Buf *b) {
+static void ring_flush_one_bg(struct Buf *b) {
   if (b->col_pend >= 0) {
     ring_flush_col(b);
-    return true;
+    return;
   }
   uint16_t m = b->dirty2;
   bool to2 = true;
   if (!m) { m = b->dirty1; to2 = false; }
-  if (!m) return false;
+  if (!m) return;
   int16_t s = 0;
   while (!(m & 1U)) { m >>= 1; s++; }
   ring_flush_slot(b, s, to2);
-  return true;
 }
 
-/* Blits map row @p row into the bob-free buffer. On ring maps, draws only the
- * copy currently inside [r0..r0+15] and defers mirroring the other copy. */
-static void draw_row(int16_t row, int16_t lo, int16_t r0) {
+/* Blits map row @p row into the bob-free buffer (both copies if ring, so clean
+ * always stays fully mirrored for bobs_erase and display-buffer copies). */
+static void draw_row(int16_t row, int16_t lo) {
   if ((uint16_t)row >= stage->h) return;
   int16_t c0 = lo, c1 = (int16_t)(lo + BUF_WORDS);
   if (c0 < 0) c0 = 0;
   if (c1 > (int16_t)stage->w) c1 = (int16_t)stage->w;
   if (c0 >= c1) return;
-  int16_t line = (int16_t)(row * TILE_SIZE);
-  if (ring) {
-    int16_t slot = (int16_t)(row & (RING_ROWS - 1));
-    uint16_t bit = (uint16_t)(1U << slot);
-    if (slot >= (int16_t)(r0 & (RING_ROWS - 1))) {
-      line = (int16_t)(slot * TILE_SIZE);
-      clean.dirty1 &= (uint16_t)~bit;
-      if (slot < RING_ROWS - 1) clean.dirty2 |= bit;
-    } else {
-      line = (int16_t)((slot + RING_ROWS) * TILE_SIZE);
-      clean.dirty2 &= (uint16_t)~bit;
-      clean.dirty1 |= bit;
-    }
-  }
+  int16_t line = (int16_t)((ring ? (int16_t)(row & (RING_ROWS - 1)) : row) * TILE_SIZE);
   tiles_run(map_cell(row, c0), buf_addr(&clean, line, c0), stage->tile_bank, (uint16_t)(c1 - c0), 2, 2);
+  if (ring && line < COPY_LINES)
+    buf_copy(buf_addr(&clean, line, c0), buf_addr(&clean, (int16_t)(line + RING_LINES), c0), (uint16_t)(c1 - c0),
+             TILE_ROWS);
   clock_tick();
 }
 
@@ -303,14 +287,13 @@ static void copy_row(struct Buf *b, int16_t row, int16_t lo, int16_t r0) {
   if (ring) {
     int16_t slot = (int16_t)(row & (RING_ROWS - 1));
     uint16_t bit = (uint16_t)(1U << slot);
-    int16_t l1 = (int16_t)(slot * TILE_SIZE);
-    src_l = (clean.dirty1 & bit) ? (int16_t)(l1 + RING_LINES) : l1;
+    src_l = (int16_t)(slot * TILE_SIZE);
     if (slot >= (int16_t)(r0 & (RING_ROWS - 1))) {
-      dst_l = l1;
+      dst_l = src_l;
       b->dirty1 &= (uint16_t)~bit;
       if (slot < RING_ROWS - 1) b->dirty2 |= bit;
     } else {
-      dst_l = (int16_t)(l1 + RING_LINES);
+      dst_l = (int16_t)(src_l + RING_LINES);
       b->dirty2 &= (uint16_t)~bit;
       b->dirty1 |= bit;
     }
@@ -337,7 +320,7 @@ static void set_window(struct Buf *b, int16_t lo, int16_t r0) {
   b->row0 = r0;
   if (n > 0) {
     if (is_clean) {
-      for (short i = 0; i < n; i++) draw_column((int16_t)(first + i), r0, false);
+      for (short i = 0; i < n; i++) draw_column((int16_t)(first + i), r0);
       if (ring) buf_copy(buf_addr(b, 0, first), buf_addr(b, RING_LINES, first), (uint16_t)n, COPY_LINES * NB_BPP);
     } else {
       int16_t copy_line = ring ? 0 : (int16_t)(r0 * TILE_SIZE);
@@ -353,27 +336,30 @@ static void set_window(struct Buf *b, int16_t lo, int16_t r0) {
   int16_t row = r0, rows = (int16_t)-dr; // the rows to bring in, across the whole window
   if (dr > 0) row = (int16_t)(r0 + win_rows - dr), rows = dr;
   for (; rows > 0; rows--, row++) {
-    if (is_clean) draw_row(row, lo, r0);
+    if (is_clean) draw_row(row, lo);
     else copy_row(b, row, lo, r0);
   }
-  ring_flush_visible(b, r0);
+  if (!is_clean) ring_flush_visible(b, r0);
 }
 
 /* The usual step: one new column, @p col, and the same rows. On ring maps,
- * draws/copies only the active window [s0*16..s0*16+255] (halving blit work)
- * and defers the off-window half to an idle frame via col_pend. */
+ * clean always mirrors both copies (keeping it exact for bobs_erase and
+ * display-buffer copies), while display buffers copy only the active window
+ * [s0*16..s0*16+255] and defer the off-window half via col_pend. */
 static void column_in(struct Buf *b, int16_t col) {
   if (ring) {
-    if (b->col_pend >= 0) ring_flush_col(b);
-    int16_t s0 = (int16_t)(b->row0 & (RING_ROWS - 1));
     if (b == &clean) {
-      draw_column(col, b->row0, true);
+      draw_column(col, b->row0);
+      if ((uint16_t)col < stage->w)
+        buf_copy(buf_addr(b, 0, col), buf_addr(b, RING_LINES, col), 1, COPY_LINES * NB_BPP);
     } else {
+      if (b->col_pend >= 0) ring_flush_col(b);
+      int16_t s0 = (int16_t)(b->row0 & (RING_ROWS - 1));
       int16_t l = (int16_t)(s0 * TILE_SIZE);
       buf_copy(buf_addr(&clean, l, col), buf_addr(b, l, col), 1, RING_LINES * NB_BPP);
+      b->col_pend = col;
+      b->col_pend_s0 = s0;
     }
-    b->col_pend = col;
-    b->col_pend_s0 = s0;
   } else if (b != &clean) {
     int16_t line = (int16_t)(b->row0 * TILE_SIZE);
     buf_copy(buf_addr(&clean, line, col), buf_addr(b, line, col), 1, column_rows);
@@ -554,21 +540,16 @@ void scene_begin(int16_t cam_x, int16_t cam_y) {
   // get it too.
   uint32_t t = clock_tick();
   for (short i = 0; i < SCENE_PHASES; i++) scene_phase[i] = 0;
-  bool clean_idle = (lo == clean.lo && r0 == clean.row0);
   bool back_idle = (lo == b->lo && r0 == b->row0);
   bool light_frame = (b->rect_top - b->rects) < 12;
   window_to(&clean, lo, r0);
-  bool did_bg = false;
-  if (ring && clean_idle && light_frame && (clean.col_pend >= 0 || clean.dirty1 || clean.dirty2)) {
-    did_bg = ring_flush_one_bg(&clean);
-  }
   PHASE(0, t);
   t = clock_tick();
   bobs_erase(b->rects, b->rect_top, (int32_t)(clean.base - b->base), b->rect_window);
   PHASE(1, t);
   t = clock_tick();
   window_to(b, lo, r0);
-  if (ring && back_idle && light_frame && !did_bg && (b->col_pend >= 0 || b->dirty1 || b->dirty2)) {
+  if (ring && back_idle && light_frame && (b->col_pend >= 0 || b->dirty1 || b->dirty2)) {
     ring_flush_one_bg(b);
   }
   PHASE(0, t);

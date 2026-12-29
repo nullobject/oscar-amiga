@@ -75,10 +75,10 @@ CD32 7-button controllers on Port 2 are auto-detected via their hardware shift-r
 
 | Input | Action |
 | --- | --- |
-| Joystick Port 2 / CD32 D-Pad / Arrow keys / WASD | Move & aim (Up = climb / aim up, Down = crouch) |
-| Joy Button 1 / CD32 **Red** / `Z` / `Left Ctrl` / `Right Amiga` | Shoot (Fire 1) |
-| Joy Up / CD32 **Blue** / `X` / `Space` / `Left Alt` | Jump (Fire 2; Up-to-jump disabled on CD32 pad) |
-| Joy Button 2 / CD32 **Green** or **Yellow** / `C` / `Enter` | Activate weapon power-up (Oscar menu bar) |
+| Joystick Port 2 / CD32 D-Pad / Arrow keys | Move & aim (Up = climb / aim up, Down = crouch) |
+| Joy Button 1 / CD32 **Red** / `Ctrl` | Shoot (Fire 1) |
+| Joy Up / CD32 **Blue** / `Up` Arrow | Jump (Fire 2; Up-to-jump disabled on CD32 pad) |
+| Joy Button 2 / CD32 **Green** or **Yellow** / `Space` | Activate weapon power-up (Oscar menu bar) |
 | CD32 **Play** / `P` | Pause / Resume (pauses BGM & freezes playfield cleanly) |
 | `M` | Mute / Unmute Paula SFX & BGM |
 | `I` | Toggle arcade invincibility DIP (testing) |

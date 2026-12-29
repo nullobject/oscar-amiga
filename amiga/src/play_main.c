@@ -8,11 +8,13 @@
  * attract mode demos on 1 MB Chip-only A500.
  *
  * Controls:
- *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Fire, Button 2 = Power-Up
- *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
- *             Return / C / Right Alt = Power-Up, R / 1 = Restart,
- *             F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits, P = Pause, M = Mute,
- *             I = Toggle Invincibility, Esc / LMB = Quit
+ *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Shoot, Button 2 = Power-Up
+ *   CD32 Pad (auto-detected): D-Pad = Move/Aim, Red = Shoot, Blue = Jump,
+ *                             Green / Yellow = Power-Up, Play = Pause,
+ *                             Fwd+Rev+Play = Quit
+ *   Keyboard: Arrows = Move (Up = Jump/Climb), Ctrl = Shoot, Space = Power-Up,
+ *             R / 1 = Restart, F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits,
+ *             P = Pause, M = Mute, I = Toggle Invincibility, Esc / LMB = Quit
  *
  * Build flags:
  *   -DAUTOPLAY         drive stage with autopilot for automated testing
@@ -257,8 +259,7 @@ static bool any_start_pressed(void) {
   } else {
     if (!(*ciaa_pra & 0x80)) return true; /* Joy Fire */
   }
-  if (key_state[0x63] || key_state[0x31] || key_state[0x40] || key_state[0x32] ||
-      key_state[0x44] || key_state[0x33] || key_state[0x64] || key_state[0x67]) return true;
+  if (key_state[0x63] || key_state[0x40] || key_state[0x44]) return true; /* Ctrl / Space / Return */
   return false;
 }
 
@@ -360,14 +361,13 @@ static uint8_t read_live_in0(uint32_t tick) {
     if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x20;          /* Joy Up = Jump */
   }
 
-  /* Keyboard (Arrows/WASD, Ctrl/Z/RAmiga = Fire, Space/X/LAlt = Jump, Return/C/RAlt = Weapon Select) */
-  if (key_state[0x4C] || key_state[0x11]) bits |= 0x01;    /* Up / W */
-  if (key_state[0x4D] || key_state[0x21]) bits |= 0x02;    /* Down / S */
-  if (key_state[0x4F] || key_state[0x20]) bits |= 0x04;    /* Left / A */
-  if (key_state[0x4E] || key_state[0x22]) bits |= 0x08;    /* Right / D */
-  if (key_state[0x63] || key_state[0x31] || key_state[0x67]) bits |= 0x10; /* Ctrl / Z / RAmiga = Fire */
-  if (key_state[0x40] || key_state[0x32] || key_state[0x64]) bits |= 0x20; /* Space / X / LAlt = Jump */
-  if (key_state[0x44] || key_state[0x33] || key_state[0x65]) bits |= 0x40; /* Return / C / RAlt = Select */
+  /* Keyboard: Arrows = Move (Up also Jumps), Ctrl = Shoot, Space = Weapon Power-Up */
+  if (key_state[0x4C]) bits |= 0x01 | 0x20;                /* Up Arrow = Up + Jump */
+  if (key_state[0x4D]) bits |= 0x02;                       /* Down Arrow */
+  if (key_state[0x4F]) bits |= 0x04;                       /* Left Arrow */
+  if (key_state[0x4E]) bits |= 0x08;                       /* Right Arrow */
+  if (key_state[0x63]) bits |= 0x10;                       /* Ctrl = Shoot */
+  if (key_state[0x40]) bits |= 0x40;                       /* Space = Weapon Power-Up */
 
   return (uint8_t)(0xFF ^ bits);
 #endif

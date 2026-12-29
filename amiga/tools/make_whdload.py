@@ -311,17 +311,17 @@ Requirements
 
 Controls
 --------
-  Joystick / CD32 D-Pad / Arrows / WASD  : Move & aim (Up = climb / aim up)
-  Joy Btn 1 / CD32 Red / Z / Ctrl / RAmiga : Shoot (Fire 1)
-  Joy Up / CD32 Blue / X / Space / LAlt  : Jump (Fire 2; Up-to-jump off on CD32)
-  Joy Btn 2 / CD32 Green or Yellow / C / Enter : Activate Oscar weapon power-up
-  CD32 Play / P                          : Pause / Resume
-  M                                      : Mute / Unmute audio
-  I                                      : Toggle invincibility
-  F1-F8                                  : Jump directly to Stage 1-8
-  F9                                     : Stage 8 Ending & Staff Roll
-  R                                      : Restart current stage
-  CD32 Fwd+Rev+Play / F10 / Esc / LMB    : Quit cleanly to Workbench
+  Joystick / CD32 D-Pad / Arrows        : Move & aim (Up = climb / aim up)
+  Joy Btn 1 / CD32 Red / Ctrl           : Shoot (Fire 1)
+  Joy Up / CD32 Blue / Up Arrow         : Jump (Fire 2; Up-to-jump off on CD32)
+  Joy Btn 2 / CD32 Green-Yellow / Space : Activate Oscar weapon power-up
+  CD32 Play / P                         : Pause / Resume
+  M                                     : Mute / Unmute audio
+  I                                     : Toggle invincibility
+  F1-F8                                 : Jump directly to Stage 1-8
+  F9                                    : Stage 8 Ending & Staff Roll
+  R                                     : Restart current stage
+  CD32 Fwd+Rev+Play / F10 / Esc / LMB   : Quit cleanly to Workbench
 
 WHDLoad Options (Splash Screen / ToolTypes)
 -------------------------------------------

@@ -224,11 +224,11 @@ struct OvLine {
 
 static const struct OvLine ctrl_lines[6] = {
   { 9, 18, 1, "AMIGA CONTROLS" },
-  { 3, 20, 0, "JOY / ARROWS / WASD : MOVE" },
-  { 3, 21, 0, "FIRE / CTRL / Z     : SHOOT" },
-  { 3, 22, 0, "UP / SPACE / X      : JUMP" },
-  { 3, 23, 0, "BTN2 / RETURN / C   : WEAPON" },
-  { 2, 26, 2, "P:PAUSE  R:RESTART  ESC:QUIT" }
+  { 2, 20, 0, "JOY / ARROWS / WASD : MOVE" },
+  { 2, 21, 0, "FIRE / RED / CTRL-Z : SHOOT" },
+  { 2, 22, 0, "UP / BLUE / SPACE-X : JUMP" },
+  { 2, 23, 0, "BTN2 / GRN-YEL / C  : WEAPON" },
+  { 1, 26, 2, "P/PLAY:PAUSE R:RETRY ESC:QUIT" }
 };
 
 void overlay_draw_hiscores(uint32_t session_hi_bcd, uint8_t session_hi_stage) {

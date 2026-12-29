@@ -34,9 +34,9 @@ run_play() {
   [ "$warp" = "1" ] && wflag="--warp_mode=1"
   local t0
   t0=$(date +%s%N)
-  SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$KICK" \
+  SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}" fs-uae --amiga_model=A500 --kickstart_file="$KICK" \
     --hard_drive_0=build --automatic_input_grab=0 --fullscreen=0 \
-    $FS_ARGS $wflag >/dev/null 2>&1 &
+    $FS_ARGS $wflag >build/fsuae.log 2>&1 &
   cur_pid=$!
   local t1=0
   local ticks=$((timeout_s * 5))
@@ -53,6 +53,10 @@ run_play() {
   cur_pid=""
   if [ ! -s build/play_result.txt ]; then
     echo "FAIL: no build/play_result.txt produced for DEFS='$defs'" >&2
+    if [ -s build/fsuae.log ]; then
+      echo "--- tail build/fsuae.log ---" >&2
+      tail -n 40 build/fsuae.log >&2
+    fi
     exit 1
   fi
   LAST_SEC=$(python3 -c "print(f'{($t1 - $t0)/1e9:.3f}')")
@@ -121,11 +125,11 @@ PY
 }
 
 # 1. Stage 1 full BENCH (550 pictures, warp)
-run_play "-DBENCH $EXTRA_DEFS" 1 90
+run_play "-DBENCH $EXTRA_DEFS" 1 "${BENCH_TIMEOUT_STAGE1:-90}"
 check_result "Stage 1 BENCH (550p)" 550 0
 
 # 2. All 8 Stages (480 pictures, warp)
-run_play "-DTEST_ALL_STAGES $EXTRA_DEFS" 1 120
+run_play "-DTEST_ALL_STAGES $EXTRA_DEFS" 1 "${BENCH_TIMEOUT_ALL:-120}"
 check_result "All 8 Stages (480p)" 480 1
 
 # 3. Real-time wall-clock FPS gate (50 vs 200 pictures -> delta = 150 pics = 6.000 s at 25.00 fps)

@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  TOOLCHAIN_VERSION: v16.2-rc29
+
+jobs:
+  test:
+    name: Build, Verify & FS-UAE Regression Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Static Python syntax check
+        run: python3 -I -m py_compile tools/*.py amiga/tools/*.py
+
+      - name: Check ROM secrets availability
+        id: secrets
+        env:
+          OSCAR_ROMS_URL: ${{ secrets.OSCAR_ROMS_URL }}
+          KICK13_URL: ${{ secrets.KICK13_URL }}
+        run: |
+          if [ -n "$OSCAR_ROMS_URL" ]; then
+            echo "has_roms=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_roms=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping ROM-dependent build & test steps (OSCAR_ROMS_URL unavailable, e.g. external fork PR)."
+          fi
+          if [ -n "$KICK13_URL" ]; then
+            echo "has_kick=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_kick=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping FS-UAE benchmark gate (KICK13_URL unavailable)."
+          fi
+
+      - name: Install Python build dependencies
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy pillow amitools
+          python3 -I -c "import numpy, PIL; print('numpy', numpy.__version__, 'Pillow', PIL.__version__)"
+          xdftool -h >/dev/null
+
+      - name: Install FS-UAE & headless Xvfb
+        if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fs-uae xvfb libgl1-mesa-dri
+          fs-uae --version
+
+      - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
+        if: steps.secrets.outputs.has_roms == 'true'
+        id: cache-gcc
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/opt/m68k-amigaos-gcc
+          key: m68k-amigaos-gcc-${{ env.TOOLCHAIN_VERSION }}-x86_64-linux
+
+      - name: Install AmigaPorts m68k-amigaos-gcc toolchain
+        if: steps.secrets.outputs.has_roms == 'true' && steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          VER_STRIPPED="${TOOLCHAIN_VERSION#v}"
+          URL="https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/${TOOLCHAIN_VERSION}/m68k-amigaos-gcc-${VER_STRIPPED}-x86_64-linux.tar.xz"
+          mkdir -p "$HOME/.local/opt/m68k-amigaos-gcc"
+          curl -fsSL "$URL" | tar -xJ -C "$HOME/.local/opt/m68k-amigaos-gcc" --strip-components=1
+
+      - name: Verify toolchain
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          TOOLBIN="$HOME/.local/opt/m68k-amigaos-gcc/bin"
+          echo "$TOOLBIN" >> "$GITHUB_PATH"
+          "$TOOLBIN/m68k-amigaos-gcc" --version
+          "$TOOLBIN/vasmm68k_mot" -h 2>&1 | sed -n '1,3p' || true
+
+      - name: Fetch and unpack arcade ROMs
+        if: steps.secrets.outputs.has_roms == 'true'
+        env:
+          OSCAR_ROMS_URL: ${{ secrets.OSCAR_ROMS_URL }}
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          curl -fsSL -o "$TMP_DIR/roms.zip" "$OSCAR_ROMS_URL"
+          mkdir -p "$TMP_DIR/extract" roms
+          unzip -q "$TMP_DIR/roms.zip" -d "$TMP_DIR/extract"
+
+          REQUIRED="du10 du11 ed00 ed01 ed02 ed03 ed04 ed05 ed06 ed07 ed08 ed09 ed12"
+          for f in $REQUIRED; do
+            FOUND="$(find "$TMP_DIR/extract" -type f -name "$f" | head -n 1)"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Missing required ROM file: $f"
+              exit 1
+            fi
+            cp "$FOUND" "roms/$f"
+          done
+          echo "Verified all 13 ROM files in roms/"
+
+      - name: Fetch Kickstart 1.3 ROM
+        if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
+        env:
+          KICK13_URL: ${{ secrets.KICK13_URL }}
+        run: |
+          mkdir -p "$HOME/Documents/FS-UAE/Kickstarts"
+          curl -fsSL -o "$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom" "$KICK13_URL"
+          ls -la "$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom"
+
+      - name: Generate boot state, play0 state, stage palettes, and coverage trace
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          mkdir -p out/frames out/stages
+          python3 -I tools/covtrace.py roms out/cov.pkl - 600 &
+          pid_cov=$!
+          python3 -I tools/run1.py roms out/frames 600 60
+          python3 -I tools/run3.py roms out/frames/play0 out/frames/boot.state 900 900 coin=700 start=760 play=800 dsw1=BF &
+          pid_run3=$!
+          python3 -I tools/stages.py &
+          pid_stg=$!
+          wait "$pid_cov" "$pid_run3" "$pid_stg"
+
+      - name: Verify symbol hygiene (main & sub)
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          for cpu in main sub; do
+            out="$(python3 -I tools/annotate.py roms "$cpu" disasm/oscar.sym --cov out/cov.pkl --report)"
+            echo "$out"
+            echo "$out" | grep -q "bytes both decoded as code and read as data: 0" || {
+              echo "::error::Code/data overlap detected in $cpu disassembly"
+              exit 1
+            }
+          done
+
+      - name: Build release targets, verify sprites, ADFs, and WHDLoad
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          cd amiga
+          make -j"$(nproc)" all adf whdload
+
+      - name: Verify Amiga executable hunks
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          python3 - <<'PY'
+          import struct
+          for path in ("amiga/build/oscar-play", "amiga/build/oscar-whd"):
+              data = open(path, "rb").read()
+              hdr, nstr, nhunks, first, last = struct.unpack(">5I", data[:20])
+              assert hdr == 0x3F3, f"{path}: bad HUNK_HEADER {hdr:#x}"
+              sizes = struct.unpack(f">{nhunks}I", data[20:20 + 4 * nhunks])
+              chips = [(i, (s & 0x3FFFFFFF) * 4) for i, s in enumerate(sizes) if s & 0x40000000]
+              print(f"{path}: {len(data)} bytes, {nhunks} hunks, CHIP hunks={chips}")
+              assert len(chips) == 2, f"{path}: expected 2 MEMF_CHIP hunks, got {chips}"
+          d = open("amiga/build/oscar-whd", "rb").read()
+          nhunks = struct.unpack(">I", d[8:12])[0]
+          pos = 20 + 4 * nhunks
+          hunk_type, hunk_len, first_long = struct.unpack(">3I", d[pos:pos + 12])
+          assert hunk_type == 0x3E9 and first_long == 0x48E73F3E, (
+              f"oscar-whd hunk 0 mismatch: type={hunk_type:#x} first={first_long:#010x}"
+          )
+          PY
+
+      - name: Verify -DDEBUG_KEYS build compiles cleanly
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          cd amiga
+          make -j"$(nproc)" DEFS="-DDEBUG_KEYS" build/oscar-play build/oscar-whd
+          make -j"$(nproc)" DEFS="" build/oscar-play build/oscar-whd
+
+      - name: Run FS-UAE 1 MB Chip-only A500 benchmark & 8-stage regression gate
+        if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
+        env:
+          BENCH_FAST: '1'
+          BENCH_TIMEOUT_STAGE1: '180'
+          BENCH_TIMEOUT_ALL: '240'
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          cd amiga
+          xvfb-run -a --server-args="-screen 0 640x480x24" make bench

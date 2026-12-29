@@ -81,11 +81,9 @@ CD32 7-button controllers on Port 2 are auto-detected via their hardware shift-r
 | Joy Button 2 / CD32 **Green** or **Yellow** / `Space` | Activate weapon power-up (Oscar menu bar) |
 | CD32 **Play** / `P` | Pause / Resume (pauses BGM & freezes playfield cleanly) |
 | `M` | Mute / Unmute Paula SFX & BGM |
-| `I` | Toggle arcade invincibility DIP (testing) |
-| `F1`–`F8` | Jump directly to Stage 1–8 |
-| `F9` | Jump to Stage 8 Ending cutscene & Staff Roll |
-| `R` | Restart current stage |
 | CD32 **Fwd+Rev+Play** / `Esc` / Left Mouse Button | Quit to CLI / Workbench |
+
+For development builds, pass `DEFS="-DDEBUG_KEYS"` to enable debug hotkeys (`R` restart stage, `I` toggle invincibility, `F1`–`F8` stage select, `F9` ending & credits).
 
 ## Layout
 

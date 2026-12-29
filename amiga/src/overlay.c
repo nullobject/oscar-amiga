@@ -206,7 +206,9 @@ void overlay_hud_title(uint32_t hi_bcd, uint8_t blink) {
   hud_put_str(22, 0, sc, 3);
   if (!copper_title_mode) {
     if (blink) hud_put_str(2, 2, "PRESS FIRE OR SPACE TO START", 3);
-    hud_put_str(4, 3, "F1-F8:STG  M:MUTE  I:GOD", 2);
+#if defined(DEBUG_KEYS)
+    hud_put_str(3, 3, "F1-F8:STG  R:RETRY  I:GOD", 2);
+#endif
   }
 #endif
 }
@@ -228,7 +230,7 @@ static const struct OvLine ctrl_lines[6] = {
   { 2, 21, 0, "FIRE / RED / CTRL  : SHOOT" },
   { 2, 22, 0, "UP / BLUE          : JUMP" },
   { 2, 23, 0, "BTN2/GRN-YEL/SPACE : WEAPON" },
-  { 1, 26, 2, "P/PLAY:PAUSE R:RETRY ESC:QUIT" }
+  { 1, 26, 2, "P/PLAY:PAUSE  M:MUTE  ESC:QUIT" }
 };
 
 void overlay_draw_hiscores(uint32_t session_hi_bcd, uint8_t session_hi_stage) {
@@ -284,7 +286,7 @@ void overlay_draw_title(uint32_t hi_bcd, uint8_t blink) {
   draw_centered(11, "\x11 1987 DATA EAST CORPORATION", 2);
   draw_centered(12, "\x11 2026 NULLOBJECT (AMIGA OCS)", 0);
   if (blink) draw_centered(17, "PRESS FIRE OR SPACE TO START", 3);
-  draw_centered(21, "F1-F8:STG P:PAUSE M:MUTE I:GOD", 2);
+  draw_centered(21, "P/PLAY:PAUSE  M:MUTE  ESC:QUIT", 2);
   scene_flip();
 }
 

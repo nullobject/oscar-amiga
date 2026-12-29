@@ -4,7 +4,7 @@
 # Common overrides:
 #   COLOURS=32 (default) or 16 (5-bitplane vs 4-bitplane)
 #   DEFS=...   extra C/asm defines:
-#     oscar-play: -DBENCH, -DTEST_ALL_STAGES, -DTEST_ATTRACT, -DINVINCIBLE, -DAUTOPLAY, -DNOHUD
+#     oscar-play: -DBENCH, -DTEST_ALL_STAGES, -DTEST_ATTRACT, -DDEBUG_KEYS, -DINVINCIBLE, -DAUTOPLAY, -DNOHUD
 #     replay:     -DBENCH, -DFREEZE=n, -DLOOP_FIRST=n -DLOOP_END=m, -DLOOPS=n,
 #                 -DLOGIC=n, -DNOBLIT, -DNOPRI, -DNOHUD, -DOSINT
 #   GCC=...    the m68k-amigaos-gcc to compile & link with; empty (make GCC=) for vbcc

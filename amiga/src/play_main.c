@@ -13,10 +13,12 @@
  *                             Green / Yellow = Power-Up, Play = Pause,
  *                             Fwd+Rev+Play = Quit
  *   Keyboard: Arrows = Move (Up = Jump/Climb), Ctrl = Shoot, Space = Power-Up,
- *             R / 1 = Restart, F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits,
- *             P = Pause, M = Mute, I = Toggle Invincibility, Esc / LMB = Quit
+ *             P = Pause, M = Mute, Esc / LMB = Quit
+ *   Debug keys (-DDEBUG_KEYS): R = Restart, I = Toggle Invincibility,
+ *             F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits
  *
  * Build flags:
+ *   -DDEBUG_KEYS       enable R/I/F1-F9 debug hotkeys (off in release builds)
  *   -DAUTOPLAY         drive stage with autopilot for automated testing
  *   -DBENCH            run 550 pictures (1100 game ticks) with autopilot, write play_result.txt and exit
  *   -DTEST_ALL_STAGES  load and run every stage 1..8 (60 pictures each), log RAM & sprites to play_result.txt
@@ -114,7 +116,13 @@ uint32_t clock_tick(void) {
 
 /* ---- Direct Amiga keyboard (CIAA) + Joystick / CD32 Port 2 polling (interrupts off) ---- */
 static uint8_t key_state[128];
-static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible, want_pause, want_ending;
+static uint8_t want_quit, want_mute, want_pause;
+#if defined(DEBUG_KEYS)
+static uint8_t want_restart, want_stage, want_invincible, want_ending;
+#define WANT_STAGE_ACTIVE (want_stage != 0)
+#else
+#define WANT_STAGE_ACTIVE 0
+#endif
 
 /* CD32 7-button shift-register bit masks (active-high: 1 = pressed) */
 #define CD32_BLUE    0x01u
@@ -165,12 +173,14 @@ static void poll_keyboard(void) {
 #if defined(WHDLOAD)
       if (whd_env && whd_env->quit_key && code == whd_env->quit_key) want_quit = 1;
 #endif
-      if (code == 0x13 || code == 0x01) want_restart = 1;                        /* R / 1 */
       if (code == 0x37) want_mute = 1;                                           /* M */
-      if (code == 0x17) want_invincible = 1;                                     /* I */
       if (code == 0x19) want_pause = 1;                                          /* P */
+#if defined(DEBUG_KEYS)
+      if (code == 0x13) want_restart = 1;                                        /* R */
+      if (code == 0x17) want_invincible = 1;                                     /* I */
       if (code >= 0x50 && code <= 0x57) want_stage = (uint8_t)(code - 0x50 + 1); /* F1-F8 */
       if (code == 0x58) want_ending = 1;                                         /* F9 */
+#endif
     }
   }
 }
@@ -314,13 +324,15 @@ static bool show_overlay_wait(uint16_t max_frames, bool allow_skip, uint8_t mode
       want_mute = 0;
       audio_toggle_mute();
     }
+#if defined(DEBUG_KEYS)
     if (want_invincible) {
       want_invincible = 0;
       invincible_on ^= 1;
       oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
       audio_play(0x0E); /* crisp bell blip */
     }
-    if (allow_skip && (any_start_pressed() || want_stage)) return true;
+#endif
+    if (allow_skip && (any_start_pressed() || WANT_STAGE_ACTIVE)) return true;
     f++;
     if (max_frames && f >= max_frames) return false;
   }
@@ -557,10 +569,12 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
         audio_play(0x0E);
         show_overlay_wait(0, true, WAIT_PLAIN);
         if (want_quit || !(*(volatile uint8_t *)0xbfe001 & 0x40)) return false;
+#if defined(DEBUG_KEYS)
         if (want_stage >= 1 && want_stage <= 8) {
           stage_num = want_stage;
           want_stage = 0;
         }
+#endif
         after_swap = true;
         continue;
       }
@@ -692,10 +706,12 @@ static bool run_ending_sequence(void) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
   audio_stop();
   stage_unload(&stage);
-  want_restart = 0;
   want_pause = 0;
+#if defined(DEBUG_KEYS)
+  want_restart = 0;
   want_ending = 0;
   want_stage = 0;
+#endif
 
   blank_hud_strip();
   copper_set_title_mode(true);
@@ -773,7 +789,7 @@ static bool run_ending_sequence(void) {
         ending_vbl_step();
         if (!released) {
           if (!any_start_pressed()) released = true;
-        } else if (any_start_pressed() || want_stage) {
+        } else if (any_start_pressed() || WANT_STAGE_ACTIVE) {
           skip_cutscene = true;
           break;
         }
@@ -803,11 +819,13 @@ static bool run_ending_sequence(void) {
           }
           if (!pg_rel) {
             if (!any_start_pressed()) pg_rel = true;
-          } else if (any_start_pressed() || want_stage) {
+          } else if (any_start_pressed() || WANT_STAGE_ACTIVE) {
+#if defined(DEBUG_KEYS)
             if (want_stage) {
               page = OVERLAY_CREDITS_PAGES; /* break outer loop */
               break;
             }
+#endif
             break; /* tap Fire/Space to advance to the next credits page */
           }
         }
@@ -839,8 +857,10 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
   audio_stop();
   /* Unload any active stage so 518 KB Chip RAM is free for title decompression */
   stage_unload(&stage);
-  want_restart = 0;
   want_pause = 0;
+#if defined(DEBUG_KEYS)
+  want_restart = 0;
+#endif
 
 #if defined(SHOW_HISCORES)
   audio_vbl_install();
@@ -887,8 +907,12 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
   bool started = show_overlay_wait(ATTRACT_TITLE_VBLS, true, has_art ? WAIT_TITLE_ART : WAIT_TITLE_TEXT);
   if (want_quit || !(*ciaa_pra & 0x40)) return TITLE_QUIT;
   if (started) {
+#if defined(DEBUG_KEYS)
     *start_stage_out = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
     want_stage = 0;
+#else
+    *start_stage_out = 1;
+#endif
     return TITLE_START_GAME;
   }
 
@@ -902,8 +926,12 @@ static uint8_t run_title_sequence(bool first_boot, uint8_t *start_stage_out) {
   started = show_overlay_wait(ATTRACT_HISCORE_VBLS, true, WAIT_HISCORES);
   if (want_quit || !(*ciaa_pra & 0x40)) return TITLE_QUIT;
   if (started) {
+#if defined(DEBUG_KEYS)
     *start_stage_out = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
     want_stage = 0;
+#else
+    *start_stage_out = 1;
+#endif
     return TITLE_START_GAME;
   }
   return TITLE_ENTER_ATTRACT;
@@ -1113,20 +1141,26 @@ int main(void) {
       want_mute = 0;
       audio_toggle_mute();
     }
+#if defined(DEBUG_KEYS)
     if (want_invincible) {
       want_invincible = 0;
       invincible_on ^= 1;
       if (!attract_mode) oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
       audio_play(0x0E);
     }
+#endif
 
 #if !defined(BENCH) && !defined(AUTOPLAY) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT) && !defined(FREEZE) && !defined(SHOW_ENDING) && !defined(SHOW_ENDING_FRAME) && !defined(SHOW_CREDITS)
     if (attract_mode) {
-      /* Pressing Start (Fire / Space / Enter / etc.) or F1-F8 during attract mode starts a real game! */
-      if (any_start_pressed() || want_stage) {
+      /* Pressing Start (Fire / Space / Return / etc.) during attract mode starts a real game! */
+      if (any_start_pressed() || WANT_STAGE_ACTIVE) {
+#if defined(DEBUG_KEYS)
         uint8_t ns = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
         want_stage = 0;
         want_restart = 0;
+#else
+        uint8_t ns = 1;
+#endif
         want_pause = 0;
         if (!load_live_stage(ns, 0, false, &schip, &flipped)) break;
         vbl_prev = audio_vbl_count;
@@ -1166,12 +1200,14 @@ int main(void) {
             want_mute = 0;
             audio_toggle_mute();
           }
+#if defined(DEBUG_KEYS)
           if (want_invincible) {
             want_invincible = 0;
             invincible_on ^= 1;
             oscar_dsw1 = invincible_on ? 0xBF : 0xFF;
           }
           if (want_restart || want_stage) break;
+#endif
         }
         want_pause = 0;
         audio_pause(false);
@@ -1180,6 +1216,7 @@ int main(void) {
         flipped = clock_tick();
         vbl_prev = audio_vbl_count;
       }
+#if defined(DEBUG_KEYS)
       if (want_restart) {
         want_restart = 0;
         if (!load_live_stage(cur_stage, 0, false, &schip, &flipped)) break;
@@ -1203,6 +1240,7 @@ int main(void) {
         pending_keep_player = 0;
       }
 #endif
+#endif
       if (pending_stage_change) {
         uint8_t ns = pending_stage_change;
         uint8_t kp = pending_keep_player;
@@ -1221,10 +1259,13 @@ int main(void) {
           update_session_hi();
 #if !defined(AUTOPLAY)
           if (!run_ending_sequence()) break;
+#if defined(DEBUG_KEYS)
           if (want_stage >= 1 && want_stage <= 8) {
             ns = want_stage;
             want_stage = 0;
-          } else {
+          } else
+#endif
+          {
             /* Show High Score table celebrating the winning run, then return to Title/Attract */
 #if !defined(NOHUD)
             overlay_hud_title(session_hi_bcd, 1);
@@ -1237,8 +1278,12 @@ int main(void) {
             bool started = show_overlay_wait(ATTRACT_HISCORE_VBLS, true, WAIT_HISCORES);
             if (want_quit || !(*ciaa_pra & 0x40)) break;
             if (started) {
+#if defined(DEBUG_KEYS)
               ns = (want_stage >= 1 && want_stage <= 8) ? want_stage : 1;
               want_stage = 0;
+#else
+              ns = 1;
+#endif
             } else {
 #if !defined(START_STAGE) && !defined(SHOW_INTRO) && !defined(SHOW_ENDING) && !defined(SHOW_ENDING_FRAME) && !defined(SHOW_CREDITS)
               if (!enter_title_or_attract(false, &schip, &flipped)) break;
@@ -1269,10 +1314,12 @@ int main(void) {
           show_overlay_wait(180, true, WAIT_PLAIN);
           if (want_quit || !(*ciaa_pra & 0x40)) break;
 #endif
+#if defined(DEBUG_KEYS)
           if (want_stage >= 1 && want_stage <= 8) {
             ns = want_stage;
             want_stage = 0;
           }
+#endif
         } else if (was_cl) {
           overlay_draw_stage_clear(cur_stage, read_score_bcd(0));
           audio_play(0x2E); /* real arcade Stage Clear fanfare */

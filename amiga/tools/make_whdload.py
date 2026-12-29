@@ -317,10 +317,6 @@ Controls
   Joy Btn 2 / CD32 Green-Yellow / Space : Activate Oscar weapon power-up
   CD32 Play / P                         : Pause / Resume
   M                                     : Mute / Unmute audio
-  I                                     : Toggle invincibility
-  F1-F8                                 : Jump directly to Stage 1-8
-  F9                                    : Stage 8 Ending & Staff Roll
-  R                                     : Restart current stage
   CD32 Fwd+Rev+Play / F10 / Esc / LMB   : Quit cleanly to Workbench
 
 WHDLoad Options (Splash Screen / ToolTypes)

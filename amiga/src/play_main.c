@@ -8,11 +8,13 @@
  * attract mode demos on 1 MB Chip-only A500.
  *
  * Controls:
- *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Fire, Button 2 = Power-Up
- *   Keyboard: Arrows / WASD = Move, Ctrl / Z = Fire, Space / X = Jump,
- *             Return / C / Right Alt = Power-Up, R / 1 = Restart,
- *             F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits, P = Pause, M = Mute,
- *             I = Toggle Invincibility, Esc / LMB = Quit
+ *   Joystick Port 2: Directions (Up = Jump/Climb), Button 1 = Shoot, Button 2 = Power-Up
+ *   CD32 Pad (auto-detected): D-Pad = Move/Aim, Red = Shoot, Blue = Jump,
+ *                             Green / Yellow = Power-Up, Play = Pause,
+ *                             Fwd+Rev+Play = Quit
+ *   Keyboard: Arrows = Move (Up = Jump/Climb), Ctrl = Shoot, Space = Power-Up,
+ *             R / 1 = Restart, F1-F8 = Jump to Stage 1-8, F9 = Ending & Credits,
+ *             P = Pause, M = Mute, I = Toggle Invincibility, Esc / LMB = Quit
  *
  * Build flags:
  *   -DAUTOPLAY         drive stage with autopilot for automated testing
@@ -110,9 +112,22 @@ uint32_t clock_tick(void) {
   return clock_lines;
 }
 
-/* ---- Direct Amiga keyboard (CIAA) + Joystick Port 2 polling (interrupts off) ---- */
+/* ---- Direct Amiga keyboard (CIAA) + Joystick / CD32 Port 2 polling (interrupts off) ---- */
 static uint8_t key_state[128];
 static uint8_t want_quit, want_restart, want_stage, want_mute, want_invincible, want_pause, want_ending;
+
+/* CD32 7-button shift-register bit masks (active-high: 1 = pressed) */
+#define CD32_BLUE    0x01u
+#define CD32_RED     0x02u
+#define CD32_YELLOW  0x04u
+#define CD32_GREEN   0x08u
+#define CD32_FWD     0x10u
+#define CD32_REV     0x20u
+#define CD32_PLAY    0x40u
+
+static uint8_t cd32_detected;
+static uint8_t cd32_buttons;
+static uint8_t cd32_prev_play;
 #if defined(BENCH) || defined(AUTOPLAY) || defined(TEST_ALL_STAGES) || defined(INVINCIBLE)
 static uint8_t invincible_on = 1;
 #else
@@ -182,12 +197,69 @@ static void update_session_hi(void) {
   }
 }
 
+/* Clocks the Amiga CD32 controller's 74LS165 shift register on Port 2 (JOY1).
+ * Auto-detects a CD32 pad via its hardwired 8th/9th-bit signature (HIGH then LOW)
+ * so standard 1/2-button joysticks fall back cleanly to normal polling. */
+static void poll_cd32(void) {
+  volatile uint8_t *ciaa_pra  = (volatile uint8_t *)0xbfe001;
+  volatile uint8_t *ciaa_ddra = (volatile uint8_t *)0xbfe201;
+  uint16_t raw = 0;
+
+  /* Drive Pin 6 (CIAA PRA bit 7) low as clock output, then pull Pin 5
+   * (POTGO OUTRX=1, DATRX=0) low to latch and switch Pin 9 to serial out. */
+  *ciaa_pra  &= (uint8_t)~0x80;
+  *ciaa_ddra |= 0x80;
+  COMPILER_BARRIER();
+  custom.potgo = 0x2F00; /* Pin 5 low, Pin 9 input, Port 0 pull-ups intact */
+  COMPILER_BARRIER();
+  (void)*ciaa_pra; (void)*ciaa_pra; (void)*ciaa_pra; (void)*ciaa_pra;
+
+  /* Shift out 9 bits: 0..6 = Blue, Red, Yellow, Green, Fwd, Rev, Play (active-low),
+   * bit 7 = hardwired HIGH (1), bit 8 = hardwired LOW (0). */
+  for (uint8_t i = 0; i < 9; i++) {
+    if (custom.potinp & 0x4000) raw |= (uint16_t)(1u << i);
+    *ciaa_pra |= 0x80;           /* rising edge shifts real 74LS165 */
+    COMPILER_BARRIER();
+    (void)*ciaa_pra; (void)*ciaa_pra;
+    *ciaa_pra &= (uint8_t)~0x80; /* falling edge shifts UAE + arms next clock */
+    COMPILER_BARRIER();
+    (void)*ciaa_pra; (void)*ciaa_pra; (void)*ciaa_pra; (void)*ciaa_pra;
+  }
+
+  /* Restore Port 2 to standard 2-button joystick mode (Pin 6 input, Pin 5/9 pull-ups). */
+  *ciaa_ddra &= (uint8_t)~0x80;
+  COMPILER_BARRIER();
+  custom.potgo = 0xFF00;
+  COMPILER_BARRIER();
+  (void)*ciaa_pra; (void)*ciaa_pra; (void)*ciaa_pra; (void)*ciaa_pra;
+
+  if ((raw & 0x0180u) == 0x0080u) {
+    cd32_detected = 1;
+    cd32_buttons = (uint8_t)((~raw) & 0x7Fu);
+    uint8_t play_now = (uint8_t)((cd32_buttons & CD32_PLAY) != 0);
+    if ((cd32_buttons & (CD32_FWD | CD32_REV | CD32_PLAY)) == (CD32_FWD | CD32_REV | CD32_PLAY)) {
+      want_quit = 1;
+    } else if (play_now && !cd32_prev_play) {
+      want_pause = 1;
+    }
+    cd32_prev_play = play_now;
+  } else {
+    cd32_detected = 0;
+    cd32_buttons = 0;
+    cd32_prev_play = 0;
+  }
+}
+
 static bool any_start_pressed(void) {
   volatile uint8_t *ciaa_pra = (volatile uint8_t *)0xbfe001;
   poll_keyboard();
-  if (!(*ciaa_pra & 0x80)) return true; /* Joy Fire */
-  if (key_state[0x63] || key_state[0x31] || key_state[0x40] || key_state[0x32] ||
-      key_state[0x44] || key_state[0x33] || key_state[0x64] || key_state[0x67]) return true;
+  poll_cd32();
+  if (cd32_detected) {
+    if (cd32_buttons & (CD32_RED | CD32_BLUE | CD32_PLAY)) return true;
+  } else {
+    if (!(*ciaa_pra & 0x80)) return true; /* Joy Fire */
+  }
+  if (key_state[0x63] || key_state[0x40] || key_state[0x44]) return true; /* Ctrl / Space / Return */
   return false;
 }
 
@@ -276,20 +348,26 @@ static uint8_t read_live_in0(uint32_t tick) {
   if (joy & 0x0200) bits |= 0x04;                          /* Left */
   if (((joy >> 1) ^ joy) & 0x0001) bits |= 0x02;           /* Down */
   if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x01;    /* Up */
-  if (!(*ciaa_pra & 0x80)) bits |= 0x10;                   /* Joy Button 1 = Fire */
-  if (!(custom.potinp & 0x4000)) bits |= 0x40;             /* Joy Button 2 = Power-Up */
 
-  /* Keyboard (Arrows/WASD, Ctrl/Z/RAmiga = Fire, Space/X/LAlt = Jump, Return/C/RAlt = Weapon Select) */
-  if (key_state[0x4C] || key_state[0x11]) bits |= 0x01;    /* Up / W */
-  if (key_state[0x4D] || key_state[0x21]) bits |= 0x02;    /* Down / S */
-  if (key_state[0x4F] || key_state[0x20]) bits |= 0x04;    /* Left / A */
-  if (key_state[0x4E] || key_state[0x22]) bits |= 0x08;    /* Right / D */
-  if (key_state[0x63] || key_state[0x31] || key_state[0x67]) bits |= 0x10; /* Ctrl / Z / RAmiga = Fire */
-  if (key_state[0x40] || key_state[0x32] || key_state[0x64]) bits |= 0x20; /* Space / X / LAlt = Jump */
-  if (key_state[0x44] || key_state[0x33] || key_state[0x65]) bits |= 0x40; /* Return / C / RAlt = Select */
+  if (cd32_detected) {
+    /* Full CD32 pad mapping (Up aims/climbs without auto-jumping) */
+    if (cd32_buttons & CD32_RED) bits |= 0x10;                     /* Red = Fire 1 (Shoot) */
+    if (cd32_buttons & CD32_BLUE) bits |= 0x20;                    /* Blue = Fire 2 (Jump) */
+    if (cd32_buttons & (CD32_GREEN | CD32_YELLOW)) bits |= 0x40;   /* Green / Yellow = Weapon Power-Up */
+  } else {
+    /* Standard 1/2-button Amiga joystick (Up also jumps for 1-button convenience) */
+    if (!(*ciaa_pra & 0x80)) bits |= 0x10;                         /* Joy Button 1 = Fire */
+    if (!(custom.potinp & 0x4000)) bits |= 0x40;                   /* Joy Button 2 = Power-Up */
+    if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x20;          /* Joy Up = Jump */
+  }
 
-  /* 1-button joystick convenience: pushing Up on joystick also jumps unless crouching */
-  if (((joy >> 9) ^ (joy >> 8)) & 0x0001) bits |= 0x20;
+  /* Keyboard: Arrows = Move (Up also Jumps), Ctrl = Shoot, Space = Weapon Power-Up */
+  if (key_state[0x4C]) bits |= 0x01 | 0x20;                /* Up Arrow = Up + Jump */
+  if (key_state[0x4D]) bits |= 0x02;                       /* Down Arrow */
+  if (key_state[0x4F]) bits |= 0x04;                       /* Left Arrow */
+  if (key_state[0x4E]) bits |= 0x08;                       /* Right Arrow */
+  if (key_state[0x63]) bits |= 0x10;                       /* Ctrl = Shoot */
+  if (key_state[0x40]) bits |= 0x40;                       /* Space = Weapon Power-Up */
 
   return (uint8_t)(0xFF ^ bits);
 #endif
@@ -573,6 +651,7 @@ static bool load_live_stage(uint8_t stage_num, uint8_t keep_player, bool is_attr
   wait_line(SYNC_LINE);
   clock_tick();
   *flipped_out = clock_tick();
+  want_pause = 0; /* ignore Play/P pressed to start or skip stage intro */
   return true;
 }
 
@@ -1071,6 +1150,10 @@ int main(void) {
 #endif
 
     if (!attract_mode) {
+#if !defined(AUTOPLAY) && !defined(BENCH) && !defined(TEST_ALL_STAGES) && !defined(TEST_ATTRACT)
+      poll_cd32();
+      if (want_quit) break;
+#endif
       if (want_pause) {
         want_pause = 0;
         audio_pause(true);
@@ -1078,6 +1161,7 @@ int main(void) {
           wait_line(SYNC_LINE);
           wait_line_leave(SYNC_LINE);
           poll_keyboard();
+          poll_cd32();
           if (want_mute) {
             want_mute = 0;
             audio_toggle_mute();

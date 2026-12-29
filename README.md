@@ -71,19 +71,21 @@ leave less Chip RAM free.
 
 ### Controls (`oscar-play`)
 
+CD32 7-button controllers on Port 2 are auto-detected via their hardware shift-register signature (when detected, Up aims/climbs without auto-jumping); standard 1- and 2-button joysticks fall back cleanly.
+
 | Input | Action |
 | --- | --- |
-| Joystick Port 2 / Arrow keys / WASD | Move & aim (Up = climb / aim up, Down = crouch) |
-| Joy Button 1 / `Z` / `Left Ctrl` / `Right Amiga` | Shoot |
-| Joy Up / `X` / `Space` / `Left Alt` | Jump |
-| Joy Button 2 / `C` / `Enter` | Activate weapon power-up (Oscar menu bar) |
-| `P` | Pause / Resume (pauses BGM & freezes playfield cleanly) |
+| Joystick Port 2 / CD32 D-Pad / Arrow keys | Move & aim (Up = climb / aim up, Down = crouch) |
+| Joy Button 1 / CD32 **Red** / `Ctrl` | Shoot (Fire 1) |
+| Joy Up / CD32 **Blue** / `Up` Arrow | Jump (Fire 2; Up-to-jump disabled on CD32 pad) |
+| Joy Button 2 / CD32 **Green** or **Yellow** / `Space` | Activate weapon power-up (Oscar menu bar) |
+| CD32 **Play** / `P` | Pause / Resume (pauses BGM & freezes playfield cleanly) |
 | `M` | Mute / Unmute Paula SFX & BGM |
 | `I` | Toggle arcade invincibility DIP (testing) |
 | `F1`–`F8` | Jump directly to Stage 1–8 |
 | `F9` | Jump to Stage 8 Ending cutscene & Staff Roll |
 | `R` | Restart current stage |
-| `Esc` / Left Mouse Button | Quit to CLI |
+| CD32 **Fwd+Rev+Play** / `Esc` / Left Mouse Button | Quit to CLI / Workbench |
 
 ## Layout
 

@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release tag
         id: meta
@@ -44,7 +44,7 @@ jobs:
           echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -76,7 +76,7 @@ jobs:
 
       - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
         id: cache-gcc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/opt/m68k-amigaos-gcc
           key: m68k-amigaos-gcc-${{ env.TOOLCHAIN_VERSION }}-x86_64-linux
@@ -209,7 +209,7 @@ jobs:
           sha256sum "$ZIP"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           draft: ${{ steps.meta.outputs.draft == 'true' }}
